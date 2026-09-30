@@ -59,10 +59,32 @@ class AppConfig(BaseModel):
     # Windows often fail with DPAPI / App-Bound encryption — prefer cookies.txt
     # or Firefox (see yt-dlp#10927).
     ytdlp_cookies_from_browser: str = ""
-    # Named preset: best | 2160p | 1080p | 720p | 480p | worst | custom
-    default_quality: str = "best"
-    # Music: best | 320k | 192k | 128k | 64k | worst | custom
+    # Named preset: best | 2160p | 1440p | 1080p | 720p | 480p | worst | custom
+    default_quality: str = "1080p"
+    # Music: best (lossless FLAC of YouTube's best stream) | aac (~128 kbps .m4a copy) | custom
     default_music_quality: str = "best"
+    # Preferred video codec: av1 (AV1 > VP9/H.265 > H.264) | h264 | any (yt-dlp default).
+    # Never trades resolution for codec. Series can override.
+    video_codec: str = "av1"
+    # Merge container: "" = auto (MP4 for H.264, else MKV) | mkv | mp4
+    video_container: str = ""
+    # Title / date / description / chapters inside the media file
+    embed_metadata: bool = True
+    embed_chapters: bool = True
+    # <basename>.jpg next to each episode (Plex Local Media Assets episode thumb)
+    write_episode_thumbnails: bool = True
+    # <basename>.<lang>.srt sidecars; series can override on/off
+    write_subtitles: bool = False
+    subtitle_langs: str = "en.*"
+    auto_subtitles: bool = False
+    # Set file modified time to the YouTube upload date
+    set_file_mtime: bool = True
+    # Same-drive twin videos (one video in two seasons) share disk via hardlink
+    hardlink_twins: bool = True
+    # Jellyfin/Kodi: <episodedetails> + tvshow.nfo (Plex ignores NFO files)
+    write_nfo: bool = False
+    # Music: Artist/Album/Title.m4a instead of Artist/Title.m4a
+    music_album_folders: bool = False
     # Used when default_quality (or source quality) is "custom" (video)
     format: str = "bv*+ba/b"
     # Used when default_music_quality / music source quality is "custom"
@@ -76,8 +98,11 @@ class AppConfig(BaseModel):
     # Prefer real HTTPS certificate verification. Only enable nocheck on broken
     # networks (e.g. captive/guest Wi‑Fi with SSL inspection). Use VPN when possible.
     nocheck_certificates: bool = False
-    # Cut SponsorBlock-marked segments via ffmpeg (community data; skips when unmarked)
-    sponsorblock_remove: bool = True
+    # Cut SponsorBlock-marked segments via ffmpeg (community data; skips when unmarked).
+    # Default off so archives keep the original YouTube cut; opt in under Download Clients.
+    sponsorblock_remove: bool = False
+    # Add SponsorBlock segments as chapters (keeps the full video)
+    sponsorblock_mark: bool = False
     sponsorblock_categories_video: str = "sponsor,selfpromo,interaction,intro,outro"
     sponsorblock_categories_music: str = (
         "music_offtopic,sponsor,selfpromo,interaction,intro,outro"
@@ -91,6 +116,12 @@ class AppConfig(BaseModel):
     plex_video_section_id: str = ""
     plex_music_section_id: str = ""
     plex_refresh_debounce_seconds: int = 45
+    # After scans: set episode titles/summaries/dates, season titles, show summary
+    plex_push_metadata: bool = True
+    # Empty Plex trash after ytarr's own renames / upgrades / deletes
+    plex_empty_trash: bool = False
+    # Pull watched state from Plex (needed for delete-after-watched rules)
+    plex_watch_sync: bool = True
     # Settings → Connect → Webhook (Discord-compatible JSON)
     connect_webhook_url: str = ""
     connect_on_download: bool = True

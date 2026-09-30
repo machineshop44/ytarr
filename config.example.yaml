@@ -25,22 +25,47 @@ ffmpeg_path: tools/ffmpeg/ffmpeg.exe
 # ignores cookies_from_browser. Catalog fetches retry without cookies on failure.
 # ytdlp_cookies_path: "C:/path/to/cookies.txt"
 # ytdlp_cookies_from_browser: ""   # chrome | edge | firefox | brave (firefox safest)
-# Named preset: best | 2160p | 1080p | 720p | 480p | worst | custom
-default_quality: best
-# Music bitrate: best | 320k | 192k | 128k | 64k | worst | custom
+# Named preset: best | 2160p | 1440p | 1080p | 720p | 480p | worst | custom
+default_quality: 1080p
+# Codec preference within the chosen resolution:
+#   av1  = AV1 > VP9 / H.265 > H.264 (smallest files; some Plex clients transcode AV1)
+#   h264 = H.264 first (widest direct play, larger files)
+#   any  = yt-dlp default ordering
+video_codec: av1
+# Container: "" = auto (mkv, or mp4 when video_codec is h264) | mkv | mp4
+video_container: ""
+# Music (YouTube has no lossless source; best stream is ~130-160 kbps Opus):
+#   best = lossless FLAC of the best stream (no second lossy encode, ~5x larger)
+#   aac  = YouTube's ~128 kbps AAC copied into .m4a untouched (smallest)
+#   custom = music_format below (saved as .m4a)
 default_music_quality: best
 # Used when default_quality (or a source's quality) is "custom"
 format: bv*+ba/b
 # Used when default_music_quality / music source quality is "custom"
 music_format: ba/b
-# Plex Home Videos: organized after download to Channel/Season XX/Show - SxxExx - Title [id].ext
+# Temporary download names. After download files are organized for a Plex TV Shows library
+# (Personal Media Shows agent) as Channel/Season XX/Show - SxxExx - Title [id].ext
+# (or Show - YYYY-MM-DD - Title [id].ext for series using date naming).
 output_template: '%(uploader,playlist_title|Unknown)s/%(upload_date>%Y-%m-%d)s - %(title).200B [%(id)s].%(ext)s'
 music_output_template: '%(uploader,artist|Unknown)s/%(title).200B.%(ext)s'
+# Files next to each episode
+embed_metadata: true          # title / date / description inside the file
+embed_chapters: true
+write_episode_thumbnails: true # Show - S01E01 - Title [id].jpg (Plex local episode thumb)
+write_subtitles: false
+subtitle_langs: "en.*"
+auto_subtitles: false          # also grab YouTube auto-generated captions
+set_file_mtime: true           # file modified time = real upload date
+hardlink_twins: true           # same video in two series = hardlink, not a second copy
+write_nfo: false               # Jellyfin/Kodi episode + tvshow .nfo (Plex ignores them)
+music_album_folders: false     # Artist / Album / Title.ext
 poll_interval_minutes: 30
 concurrent_downloads: 1
 nocheck_certificates: false
 # Cut SponsorBlock-marked segments (ffmpeg). Unmarked videos are unchanged.
-sponsorblock_remove: true
+sponsorblock_remove: false
+# Or keep the segments and just mark them as chapters (ignored when remove is on)
+sponsorblock_mark: false
 sponsorblock_categories_video: sponsor,selfpromo,interaction,intro,outro
 sponsorblock_categories_music: music_offtopic,sponsor,selfpromo,interaction,intro,outro
 # Plex Connect — refresh library after download / rename / delete-with-files
@@ -50,6 +75,12 @@ plex_url: http://127.0.0.1:32400
 plex_video_section_id: ""
 plex_music_section_id: ""
 plex_refresh_debounce_seconds: 45
+# Push episode titles/summaries/air dates, season titles/posters and show summary via the Plex API
+plex_push_metadata: true
+# Read Plex watched state (badges + delete-after-watched / keep-newest rules per series)
+plex_watch_sync: true
+# Empty Plex trash after scans that follow deletes/renames
+plex_empty_trash: false
 # Discord-compatible webhook (Connect notifications)
 # connect_webhook_url: ""
 connect_on_download: true

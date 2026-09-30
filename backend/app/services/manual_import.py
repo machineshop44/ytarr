@@ -79,6 +79,12 @@ def import_files(
     imported = 0
     skipped = 0
     errors: list[str] = []
+    folders: set[str] = set()
+    cfg = get_config()
+    allowed_roots = [
+        Path(cfg.library_root).resolve(),
+        Path(cfg.music_library_root).resolve(),
+    ]
     source: MonitoredSource | None = None
     if source_id is not None:
         source = db.get(MonitoredSource, source_id)
@@ -89,6 +95,17 @@ def import_files(
         path = Path(str(item.get("path") or ""))
         vid = str(item.get("video_id") or _extract_id(path.name) or "").strip()
         if not path.exists() or not vid:
+            skipped += 1
+            continue
+        try:
+            resolved = path.resolve()
+            if not any(
+                str(resolved).lower().startswith(str(root).lower()) for root in allowed_roots
+            ):
+                errors.append(f"{vid}: path outside library roots")
+                skipped += 1
+                continue
+        except OSError:
             skipped += 1
             continue
         existing = None
@@ -124,6 +141,7 @@ def import_files(
             existing.error = None
             db.add(existing)
             imported += 1
+            folders.add(str(path.parent))
             continue
         if not source:
             errors.append(f"{vid}: no matching video and no source_id")
@@ -138,5 +156,6 @@ def import_files(
         )
         db.add(row)
         imported += 1
+        folders.add(str(path.parent))
     db.commit()
-    return {"imported": imported, "skipped": skipped, "errors": errors}
+    return {"imported": imported, "skipped": skipped, "errors": errors, "folders": sorted(folders)}

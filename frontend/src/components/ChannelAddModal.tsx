@@ -94,7 +94,7 @@ export function ChannelAddModal({ channel, busy, onClose, onConfirm }: ChannelAd
   useEffect(() => {
     let alive = true;
     void api
-      .playlistEntries(channel.url, 200)
+      .playlistEntries(channel.url, 500)
       .then((res) => {
         if (!alive) return;
         setSeasons((prev) => {
@@ -150,7 +150,7 @@ export function ChannelAddModal({ channel, busy, onClose, onConfirm }: ChannelAd
   const loadEntries = async (key: string, url: string) => {
     setSeason(key, { loading: true, error: null });
     try {
-      const res = await api.playlistEntries(url, 200);
+      const res = await api.playlistEntries(url, 500);
       setSeasons((prev) => {
         const cur = prev[key] || emptySeason();
         return {

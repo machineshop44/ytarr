@@ -1,22 +1,25 @@
 """Rename/organize downloaded files to Plex-friendly layouts.
 
-Video (Home Videos + Local Media Assets):
+Video (TV Shows library + Personal Media Shows + Local Media Assets):
   LibraryRoot/
     Channel Name/
       poster.jpg
+      season02-poster.jpg
       Season 01/
-        Channel Name - S01E01 - Episode Title [youtubeId].ext
-        Channel Name - S01E01 - Episode Title [youtubeId].nfo
+        Channel Name - S01E01 - Episode Title [youtubeId].mkv
+        Channel Name - S01E01 - Episode Title [youtubeId].jpg      (episode thumb)
+        Channel Name - S01E01 - Episode Title [youtubeId].en.srt   (subtitles)
+  Date naming mode: Channel Name - 2024-03-15 - Episode Title [youtubeId].mkv
 
 Music (Plex Music artist folders + embedded MusicBrainz tags):
   MusicRoot/
-    Artist Name/
-      Track Title.ext
+    Artist Name/[Album/]Track Title.m4a
 
-Never invent 0000-00-00. Episode numbers come from playlist order / uploads chronology.
+Never invent 0000-00-00. Episode numbers are assigned once (see monitor.refresh_episode_numbers).
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -30,6 +33,46 @@ from ..models import MonitoredSource, Video, VideoStatus
 
 
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+MEDIA_EXTS = frozenset(
+    {".mkv", ".mp4", ".m4v", ".webm", ".mov", ".avi", ".m4a", ".mp3", ".opus", ".ogg", ".flac", ".wav"}
+)
+# Files named "<media stem>.<something>" that travel with the media file
+_SIDECAR_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt", ".ass", ".nfo", ".info.json")
+
+
+def is_media_file(path: Path) -> bool:
+    return path.suffix.lower() in MEDIA_EXTS
+
+
+def sidecars_for(media: Path) -> list[Path]:
+    """Thumbnails / subtitles / NFO / info.json that share the media file's basename."""
+    prefix = media.stem + "."
+    out: list[Path] = []
+    try:
+        for p in media.parent.iterdir():
+            if p == media or not p.is_file() or is_media_file(p):
+                continue
+            name = p.name
+            if name.startswith(prefix) and name.lower().endswith(_SIDECAR_EXTS):
+                out.append(p)
+    except OSError:
+        pass
+    return out
+
+
+def delete_media_with_sidecars(media: Path) -> list[str]:
+    removed: list[str] = []
+    for p in [*sidecars_for(media), media]:
+        try:
+            if p.exists():
+                p.unlink()
+                removed.append(str(p))
+        except OSError:
+            pass
+    return removed
+
+
 _DATE_IN_NAME = re.compile(r"(?<!\d)(20\d{2}|19\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)")
 _COMPACT_DATE = re.compile(r"(?<!\d)((?:20|19)\d{2})(\d{2})(\d{2})(?!\d)")
 
@@ -98,25 +141,32 @@ def season_number_for(source: MonitoredSource) -> int:
     return max(1, min(n, 999))
 
 
-def episode_number_for(video: Video) -> int:
-    """Stable episode number for filenames.
-
-    Prefer the assigned playlist/uploads number. If missing, derive a deterministic
-    fallback from the YouTube id so we never collapse everything to E01.
-    """
-    n = getattr(video, "episode_number", None)
+def _episode_int(video: Video) -> int:
     try:
-        ep = int(n) if n is not None else 0
+        return int(getattr(video, "episode_number", None) or 0)
     except (TypeError, ValueError):
-        ep = 0
-    if ep > 0:
-        return max(1, min(ep, 9999))
-    # Stable 1..8999 fallback from video id (avoid E01 collisions)
-    vid = (video.video_id or "").strip() or str(getattr(video, "id", 0) or 0)
-    h = 0
-    for ch in vid:
-        h = (h * 33 + ord(ch)) & 0xFFFFFFFF
-    return 1000 + (h % 8000)
+        return 0
+
+
+def episode_number_for(video: Video) -> int:
+    """Assigned episode number; assigns the next free number when missing."""
+    ep = _episode_int(video)
+    if ep <= 0:
+        sess = object_session(video)
+        source = getattr(video, "source", None)
+        if sess is not None and source is not None:
+            from . import monitor
+
+            monitor.refresh_episode_numbers(sess, source)
+            ep = _episode_int(video)
+    return max(0, min(ep, 9999))
+
+
+def music_album_name(source: MonitoredSource) -> str:
+    """Album for Plex Music: playlist title for playlist sources, else Singles."""
+    if (source.source_type or "").lower() == "playlist" and (source.title or "").strip():
+        return _safe_name(source.title)
+    return "Singles"
 
 
 def _music_artist_folder(
@@ -175,10 +225,13 @@ def desired_relative_path(
     title = _safe_name(video.title, 200)
 
     if _is_audio(source):
-        # Plex Music: Artist / Title.ext — no YouTube [id] (Plex uses embedded tags / MB)
+        # Plex Music: Artist / [Album /] Title.ext — no YouTube [id] (Plex uses tags / MB)
         artist = _music_artist_folder(source, video, current)
+        folder = Path(artist)
+        if getattr(get_config(), "music_album_folders", False):
+            folder = folder / music_album_name(source)
         filename = f"{title}.{ext}"
-        target = Path(artist) / filename
+        target = folder / filename
         # Disambiguate collisions without agent-style [brackets]
         if current is not None:
             try:
@@ -186,15 +239,20 @@ def desired_relative_path(
                 full = library_root / target
                 if full.exists() and full.resolve() != current.resolve():
                     filename = f"{title} ({video.video_id}).{ext}"
-                    target = Path(artist) / filename
+                    target = folder / filename
             except OSError:
                 pass
         return target
 
     show = show_folder_name(source)
     season = season_number_for(source)
-    episode = episode_number_for(video)
     season_dir = f"Season {season:02d}"
+    if (getattr(source, "naming_mode", "") or "episode") == "date":
+        day = _date_prefix(video, current)
+        if day:
+            # Plex date-based episodes: "Show - YYYY-MM-DD - Title"
+            return Path(show) / season_dir / f"{show} - {day} - {title} [{video.video_id}].{ext}"
+    episode = episode_number_for(video)
     filename = f"{show} - S{season:02d}E{episode:02d} - {title} [{video.video_id}].{ext}"
     return Path(show) / season_dir / filename
 
@@ -211,9 +269,7 @@ def _find_file_by_id(root: Path, video_id: str) -> Path | None:
         return None
     needles = (f"[{video_id}]", f"({video_id})")
     for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.name in {"poster.jpg", "fanart.jpg"} or path.suffix.lower() == ".nfo":
+        if not path.is_file() or not is_media_file(path):
             continue
         if any(n in path.name for n in needles):
             return path
@@ -243,27 +299,21 @@ def _resolve_current(
 
 def apply_path_mapping(path: str) -> str:
     """Translate a host library path to the Plex-visible path when mappings exist."""
-    cfg = get_config()
-    mappings = getattr(cfg, "path_mappings", None) or []
-    if not mappings or not path:
-        return path
-    normalized = path.replace("/", "\\")
-    for mapping in mappings:
-        host = (mapping.host_path or "").strip().rstrip("\\/")
-        plex = (mapping.plex_path or "").strip().rstrip("\\/")
-        if not host or not plex:
-            continue
-        host_n = host.replace("/", "\\")
-        if normalized.lower().startswith(host_n.lower()):
-            rest = normalized[len(host_n) :]
-            if "/" in plex and "\\" not in plex:
-                return plex.rstrip("/") + rest.replace("\\", "/")
-            return plex.rstrip("\\/") + rest
-    return path
+    from . import plex
+
+    return plex.map_host_path_to_plex(path) if path else path
 
 
 def _write_nfo_for(video: Video, source: MonitoredSource | None, media: Path) -> None:
+    """Jellyfin/Kodi NFOs (opt-in). Plex ignores NFO files entirely."""
     if _is_audio(source) or not media.exists():
+        return
+    if not getattr(get_config(), "write_nfo", False):
+        # Older builds wrote movie-style NFOs next to every episode — clean them up
+        try:
+            media.with_suffix(".nfo").unlink(missing_ok=True)
+        except OSError:
+            pass
         return
     try:
         from . import nfo, ytdlp
@@ -273,9 +323,93 @@ def _write_nfo_for(video: Video, source: MonitoredSource | None, media: Path) ->
             desc = ytdlp.fetch_video_description(video.video_id) or ""
             if desc:
                 video.description = desc
-        nfo.write_video_nfo(media, video, source, description=desc or None)
+        nfo.write_episode_nfo(media, video, source, description=desc or None)
+        if source is not None:
+            show_dir = media.parent.parent if media.parent.name.lower().startswith("season ") else media.parent
+            nfo.write_tvshow_nfo(show_dir, _show_source(source))
     except Exception:
         pass
+
+
+def _show_source(source: MonitoredSource) -> MonitoredSource:
+    parent_id = getattr(source, "parent_source_id", None)
+    if parent_id:
+        sess = object_session(source)
+        parent = sess.get(MonitoredSource, parent_id) if sess else None
+        if parent:
+            return parent
+    return source
+
+
+def _set_mtime(video: Video, media: Path) -> None:
+    if not video.published_at or not getattr(get_config(), "set_file_mtime", True):
+        return
+    try:
+        ts = video.published_at.timestamp()
+        for p in [media, *sidecars_for(media)]:
+            os.utime(p, (ts, ts))
+    except (OSError, OverflowError, ValueError):
+        pass
+
+
+def clone_for_twin(src: Path, video_id: str) -> Path:
+    """Temp copy (or same-drive hardlink) of a twin's media + sidecars for organize()."""
+    tmp = src.parent / f".ytarr-twin-{video_id}{src.suffix}"
+    if tmp.exists():
+        tmp.unlink()
+    linked = False
+    if getattr(get_config(), "hardlink_twins", True):
+        try:
+            os.link(src, tmp)
+            linked = True
+        except OSError:
+            linked = False
+    if not linked:
+        shutil.copy2(src, tmp)
+    for side in sidecars_for(src):
+        dest = tmp.parent / (tmp.stem + side.name[len(src.stem) :])
+        try:
+            shutil.copy2(side, dest)
+        except OSError:
+            pass
+    return tmp
+
+
+def _move_with_sidecars(current: Path, target: Path) -> None:
+    sidecars = sidecars_for(current)
+    shutil.move(str(current), str(target))
+    for side in sidecars:
+        dest = target.parent / (target.stem + side.name[len(current.stem) :])
+        try:
+            if dest.exists():
+                dest.unlink()
+            shutil.move(str(side), str(dest))
+        except OSError:
+            pass
+
+
+def _remove_superseded(video: Video, keep: Path, target: Path) -> None:
+    """Delete older copies of this video (any extension) — quality upgrades / re-grabs."""
+    needle = f"[{video.video_id}]"
+    stale: set[Path] = set()
+    try:
+        if target.parent.is_dir():
+            for p in target.parent.iterdir():
+                if p.is_file() and is_media_file(p) and needle in p.name:
+                    stale.add(p)
+    except OSError:
+        pass
+    if video.file_path:
+        old = Path(video.file_path)
+        if old.is_file():
+            stale.add(old)
+    for p in stale:
+        try:
+            if p.resolve() == keep.resolve():
+                continue
+        except OSError:
+            continue
+        delete_media_with_sidecars(p)
 
 
 def organize_downloaded_file(
@@ -292,6 +426,7 @@ def organize_downloaded_file(
     target = library_root / rel
     try:
         if current.resolve() == target.resolve():
+            _remove_superseded(video, current, target)
             video.file_path = str(current)
             # Heal music folder_name if it was the track title
             if _is_audio(source):
@@ -301,36 +436,27 @@ def organize_downloaded_file(
                     db.add(source)
             db.add(video)
             _write_nfo_for(video, source, current)
+            _set_mtime(video, current)
             return current
 
         target.parent.mkdir(parents=True, exist_ok=True)
+        # Prefer the newly downloaded file (quality upgrade / re-grab): drop older copies
+        # of this video in the target folder regardless of extension, plus its sidecars.
+        _remove_superseded(video, current, target)
         if target.exists() and target.resolve() != current.resolve():
-            # Keep existing correct file; drop the new duplicate download path
-            video.file_path = str(target)
-            db.add(video)
-            try:
-                current.unlink(missing_ok=True)
-            except OSError:
-                pass
-            _write_nfo_for(video, source, target)
-            return target
+            delete_media_with_sidecars(target)
 
-        old_nfo = current.with_suffix(".nfo")
-        shutil.move(str(current), str(target))
+        _move_with_sidecars(current, target)
         video.file_path = str(target)
         db.add(video)
 
         if _is_audio(source):
             artist = target.parent.name
+            if getattr(get_config(), "music_album_folders", False):
+                artist = target.parent.parent.name
             if artist and (source.folder_name or "").strip().lower() != artist.lower():
                 source.folder_name = artist
                 db.add(source)
-
-        try:
-            if old_nfo.exists():
-                old_nfo.unlink(missing_ok=True)
-        except OSError:
-            pass
 
         try:
             parent = current.parent
@@ -339,6 +465,7 @@ def organize_downloaded_file(
         except OSError:
             pass
         _write_nfo_for(video, source, target)
+        _set_mtime(video, target)
         return target
     except OSError:
         video.file_path = str(current)
@@ -428,8 +555,14 @@ def apply_renames(
     renamed = 0
     skipped = 0
     errors: list[str] = []
+    folders: set[tuple[str, str]] = set()
 
     for plan in plans:
+        if plan.needs_rename and plan.current_path and plan.new_path:
+            v = db.get(Video, plan.video_db_id)
+            media = "audio" if v is not None and _is_audio(v.source) else "video"
+            folders.add((str(Path(plan.current_path).parent), media))
+            folders.add((str(Path(plan.new_path).parent), media))
         if not plan.needs_rename:
             if plan.current_path:
                 video = db.get(Video, plan.video_db_id)
@@ -461,7 +594,7 @@ def apply_renames(
                 if dst.exists() and dst.resolve() != src.resolve():
                     errors.append(f"{plan.youtube_id}: target already exists")
                     continue
-                shutil.move(str(src), str(dst))
+                _move_with_sidecars(src, dst)
                 if video:
                     video.file_path = str(dst)
                     db.add(video)
@@ -475,4 +608,5 @@ def apply_renames(
         "skipped": skipped,
         "errors": errors,
         "planned": len(plans),
+        "folders": sorted(folders),
     }

@@ -23,7 +23,7 @@ export function SourcesPage() {
   const navigate = useNavigate();
   const [sources, setSources] = useState<Source[]>([]);
   const [url, setUrl] = useState("");
-  const [mode, setMode] = useState<AddMode>("all");
+  const [mode, setMode] = useState<AddMode>("new");
   const [quality, setQuality] = useState("");
   const [mediaType, setMediaType] = useState<"video" | "audio">("video");
   const [busy, setBusy] = useState(false);
@@ -55,7 +55,7 @@ export function SourcesPage() {
     try {
       const source = await api.addSource(url.trim(), mode, { quality, media_type: mediaType });
       setUrl("");
-      setMode("all");
+      setMode("new");
       setQuality("");
       setMediaType("video");
       try {

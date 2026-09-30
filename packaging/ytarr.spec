@@ -49,12 +49,15 @@ hiddenimports = [
     "app.services.nfo",
     "app.services.backup",
     "app.services.manual_import",
+    "app.services.images",
+    "app.services.plex_metadata",
+    "app.services.watch",
     "app.version",
     "truststore",
     "certifi",
 ]
 
-for pkg in ("yt_dlp", "fastapi", "starlette", "pydantic", "anyio", "sqlalchemy"):
+for pkg in ("yt_dlp", "fastapi", "starlette", "pydantic", "anyio", "sqlalchemy", "mutagen"):
     try:
         hiddenimports += collect_submodules(pkg)
     except Exception:

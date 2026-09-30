@@ -122,7 +122,7 @@ async def lifespan(_app: FastAPI):
         stop_scheduler()
 
 
-app = FastAPI(title="ytarr", version=app_version(), lifespan=lifespan)
+app = FastAPI(title="ytarr", version=app_version(), lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -133,6 +133,47 @@ app.add_middleware(
 # Auth after CORS so preflight succeeds; middleware stack is LIFO
 app.add_middleware(ApiKeyMiddleware)
 app.include_router(api_router)
+
+
+def _docs_allowed(request: Request) -> bool:
+    """OpenAPI UI only for localhost or authenticated Forms/API-key sessions."""
+    from . import auth as auth_mod
+
+    host = (request.client.host if request.client else "") or ""
+    if host in {"127.0.0.1", "::1", "localhost"}:
+        return True
+    cfg = get_config()
+    if auth_mod.forms_enabled(cfg) and auth_mod.session_username(request):
+        return True
+    key = auth_mod._extract_api_key(request)  # noqa: SLF001
+    expected = (cfg.api_key or "").strip()
+    return bool(expected and auth_mod.api_key_valid(key, expected))
+
+
+@app.get("/docs", include_in_schema=False)
+def gated_docs(request: Request):
+    if not _docs_allowed(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    return get_swagger_ui_html(openapi_url="/openapi.json", title="ytarr docs")
+
+
+@app.get("/redoc", include_in_schema=False)
+def gated_redoc(request: Request):
+    if not _docs_allowed(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    from fastapi.openapi.docs import get_redoc_html
+
+    return get_redoc_html(openapi_url="/openapi.json", title="ytarr docs")
+
+
+@app.get("/openapi.json", include_in_schema=False)
+def gated_openapi(request: Request):
+    if not _docs_allowed(request):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    return app.openapi()
+
 
 # Writable install root (folder with ytarr.exe) / repo root in dev
 PROJECT_ROOT = project_root()

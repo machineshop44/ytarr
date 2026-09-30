@@ -23,7 +23,7 @@ const emptySettings = (): Settings => ({
   music_library_root: "",
   ytdlp_path: "yt-dlp",
   ffmpeg_path: "",
-  default_quality: "best",
+  default_quality: "1080p",
   default_music_quality: "best",
   format: "bv*+ba/b",
   music_format: "ba/b",
@@ -33,7 +33,7 @@ const emptySettings = (): Settings => ({
   concurrent_downloads: 1,
   downloads_paused: false,
   nocheck_certificates: false,
-  sponsorblock_remove: true,
+  sponsorblock_remove: false,
   sponsorblock_categories_video: "sponsor,selfpromo,interaction,intro,outro",
   sponsorblock_categories_music:
     "music_offtopic,sponsor,selfpromo,interaction,intro,outro",

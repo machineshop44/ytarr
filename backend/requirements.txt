@@ -10,5 +10,6 @@ python-multipart==0.0.20
 yt-dlp>=2024.8.6
 pystray==0.19.5
 Pillow==11.1.0
+mutagen==1.47.0
 certifi>=2024.8.30
 truststore>=0.10.0

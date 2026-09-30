@@ -79,11 +79,21 @@ def _ensure_sqlite_columns() -> None:
             "season_number": "INTEGER NOT NULL DEFAULT 1",
             "description": "TEXT",
             "subscriber_count": "INTEGER",
+            "naming_mode": "VARCHAR(16) NOT NULL DEFAULT 'episode'",
+            "video_codec": "VARCHAR(16) NOT NULL DEFAULT ''",
+            "container": "VARCHAR(8) NOT NULL DEFAULT ''",
+            "subtitles": "VARCHAR(8) NOT NULL DEFAULT ''",
+            "delete_watched_days": "INTEGER NOT NULL DEFAULT 0",
+            "keep_last": "INTEGER NOT NULL DEFAULT 0",
         },
         "videos": {
             "retry_count": "INTEGER NOT NULL DEFAULT 0",
             "description": "TEXT",
             "episode_number": "INTEGER",
+            "published_exact": "BOOLEAN NOT NULL DEFAULT 0",
+            "watched": "BOOLEAN NOT NULL DEFAULT 0",
+            "watched_at": "DATETIME",
+            "plex_rating_key": "VARCHAR(32)",
         },
     }
     with engine.begin() as conn:

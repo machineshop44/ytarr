@@ -173,7 +173,11 @@ export function DashboardPage() {
       const result = await api.checkAllSources();
       await api.processQueue();
       await load();
-      setMessage(`Checked ${result.checked} monitored source(s).`);
+      setMessage(
+        result.async
+          ? "Update All started in the background — library will refresh as sources finish."
+          : `Checked ${result.checked ?? 0} monitored source(s).`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

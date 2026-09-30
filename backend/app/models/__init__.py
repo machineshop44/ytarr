@@ -49,6 +49,16 @@ class MonitoredSource(Base):
     tags: Mapped[str] = mapped_column(String(512), nullable=False, default="")
     # Plex Home Videos: channel Uploads = 1; nested playlists = 2, 3, …
     season_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # episode = "Show - S01E05 - Title"; date = "Show - 2024-03-15 - Title" (Plex date-based)
+    naming_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="episode")
+    # Empty = inherit Settings
+    video_codec: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    container: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    # "" inherit | on | off
+    subtitles: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    # Watch rules (0 = off). Deleted episodes become Ignored.
+    delete_watched_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    keep_last: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_checked: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     initialized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
@@ -83,6 +93,11 @@ class Video(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Auto-retry attempts for transient FAILED downloads (manual Retry resets to 0)
     retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # True once published_at comes from the real upload_date (not "3 months ago")
+    published_exact: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    watched: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    watched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    plex_rating_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow

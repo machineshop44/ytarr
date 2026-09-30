@@ -1,6 +1,10 @@
 import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
-import { api, setApiKey, type Settings } from "../api";
-import { DEFAULT_MUSIC_QUALITY_OPTIONS, DEFAULT_QUALITY_OPTIONS } from "../qualityOptions";
+import { api, setApiKey, type Settings, type WatchRulesResult } from "../api";
+import {
+  DEFAULT_MUSIC_QUALITY_OPTIONS,
+  DEFAULT_QUALITY_OPTIONS,
+  coerceQualityForMedia,
+} from "../qualityOptions";
 import { applyTheme, getStoredTheme, THEME_OPTIONS, type ThemeId } from "../theme";
 
 const empty: Settings = {
@@ -13,8 +17,20 @@ const empty: Settings = {
   ffmpeg_path: "",
   ytdlp_cookies_path: "",
   ytdlp_cookies_from_browser: "",
-  default_quality: "best",
+  default_quality: "1080p",
   default_music_quality: "best",
+  video_codec: "av1",
+  video_container: "",
+  embed_metadata: true,
+  embed_chapters: true,
+  write_episode_thumbnails: true,
+  write_subtitles: false,
+  subtitle_langs: "en.*",
+  auto_subtitles: false,
+  set_file_mtime: true,
+  hardlink_twins: true,
+  write_nfo: false,
+  music_album_folders: false,
   format: "bv*+ba/b",
   music_format: "ba/b",
   output_template: "",
@@ -23,7 +39,8 @@ const empty: Settings = {
   concurrent_downloads: 1,
   downloads_paused: false,
   nocheck_certificates: false,
-  sponsorblock_remove: true,
+  sponsorblock_remove: false,
+  sponsorblock_mark: false,
   sponsorblock_categories_video: "sponsor,selfpromo,interaction,intro,outro",
   sponsorblock_categories_music:
     "music_offtopic,sponsor,selfpromo,interaction,intro,outro",
@@ -34,6 +51,9 @@ const empty: Settings = {
   plex_video_section_id: "",
   plex_music_section_id: "",
   plex_refresh_debounce_seconds: 45,
+  plex_push_metadata: true,
+  plex_empty_trash: false,
+  plex_watch_sync: true,
   connect_webhook_url: "",
   connect_on_download: true,
   connect_on_failure: true,
@@ -89,6 +109,13 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
   const [plexSections, setPlexSections] = useState<
     { id: string; title: string; type: string; locations?: string[] }[]
   >([]);
+  const [naming, setNaming] = useState<{
+    example: string;
+    date_example: string;
+    music_example: string;
+  } | null>(null);
+  const [plexWarnings, setPlexWarnings] = useState<string[] | null>(null);
+  const [watchPreview, setWatchPreview] = useState<WatchRulesResult | null>(null);
   const meta = SECTION_TITLES[section];
 
   useEffect(() => {
@@ -100,6 +127,47 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
       })
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
+
+  useEffect(() => {
+    if (section === "mediamanagement") {
+      void api.namingPreview().then(setNaming).catch(() => setNaming(null));
+    }
+    if (section === "connect") {
+      void api
+        .plexHealth()
+        .then((r) => setPlexWarnings(r.warnings))
+        .catch(() => setPlexWarnings(null));
+    }
+  }, [section]);
+
+  const toggle = (key: keyof Settings, title: string, hint: string) => (
+    <label className="mode-option" style={{ marginBottom: "0.75rem" }}>
+      <input
+        type="checkbox"
+        checked={Boolean(form[key])}
+        onChange={(e) => setForm((prev) => ({ ...prev, [key]: e.target.checked }))}
+      />
+      <span>
+        <strong>{title}</strong>
+        <small>{hint}</small>
+      </span>
+    </label>
+  );
+
+  const runBusy = (fn: () => Promise<void>) => {
+    void (async () => {
+      setBusy(true);
+      setError(null);
+      setMessage(null);
+      try {
+        await fn();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
 
   const onRegenerateKey = async () => {
     if (
@@ -240,8 +308,93 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 Used when Media type is <strong>Music (audio)</strong> — extracts audio (m4a).
               </p>
             </div>
+            <h3>Final file names</h3>
+            {naming ? (
+              <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
+                <p className="muted" style={{ margin: "0 0 0.35rem" }}>Episode numbering (default)</p>
+                <p className="mono" style={{ margin: "0 0 0.75rem", wordBreak: "break-all" }}>
+                  {naming.example}
+                </p>
+                <p className="muted" style={{ margin: "0 0 0.35rem" }}>
+                  Date naming (per series, under the series&apos; Plex options)
+                </p>
+                <p className="mono" style={{ margin: "0 0 0.75rem", wordBreak: "break-all" }}>
+                  {naming.date_example}
+                </p>
+                <p className="muted" style={{ margin: "0 0 0.35rem" }}>Music</p>
+                <p className="mono" style={{ margin: 0, wordBreak: "break-all" }}>
+                  {naming.music_example}
+                </p>
+              </div>
+            ) : null}
+
+            <h3>Files next to each episode</h3>
+            {toggle(
+              "write_episode_thumbnails",
+              "Episode thumbnails",
+              "Saves the YouTube thumbnail as <episode>.jpg — Plex uses it as the episode image.",
+            )}
+            {toggle(
+              "write_subtitles",
+              "Subtitles",
+              "Saves <episode>.en.srt beside the video. Series can override on/off.",
+            )}
+            {form.write_subtitles && (
+              <>
+                <div className="field">
+                  <label htmlFor="subtitle_langs">Subtitle languages</label>
+                  <input
+                    id="subtitle_langs"
+                    className="mono"
+                    value={form.subtitle_langs || "en.*"}
+                    onChange={set("subtitle_langs")}
+                  />
+                  <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                    yt-dlp language list, e.g. <span className="mono">en.*</span> or{" "}
+                    <span className="mono">en,es</span>.
+                  </p>
+                </div>
+                {toggle(
+                  "auto_subtitles",
+                  "Include auto-generated captions",
+                  "Used when the uploader didn't provide subtitles. Quality varies.",
+                )}
+              </>
+            )}
+            {toggle(
+              "embed_metadata",
+              "Embed title, date and description",
+              "Written into the video file so the info travels with it.",
+            )}
+            {toggle("embed_chapters", "Embed chapters", "YouTube chapters become file chapters.")}
+            {toggle(
+              "set_file_mtime",
+              "Set file date to upload date",
+              "The file's modified time matches when the video was published.",
+            )}
+            {toggle(
+              "hardlink_twins",
+              "Hardlink videos that appear in two seasons",
+              "Same video in Uploads and a playlist shares disk space (same drive only; otherwise copied).",
+            )}
+            {toggle(
+              "write_nfo",
+              "Write NFO files (Jellyfin / Kodi)",
+              "Episode + tvshow.nfo for Jellyfin, Kodi or Emby. Plex ignores NFO files — leave off for Plex only.",
+            )}
+            {toggle(
+              "music_album_folders",
+              "Music album folders",
+              "Artist/Album/Track.m4a (playlist name, or Singles) instead of Artist/Track.m4a.",
+            )}
+
+            <h3>Temporary download names</h3>
+            <p className="muted" style={{ marginTop: 0 }}>
+              yt-dlp downloads under these names first; ytarr then moves each file to the final name
+              above. Only change them if you know yt-dlp templates.
+            </p>
             <div className="field">
-              <label htmlFor="output_template">Video output template</label>
+              <label htmlFor="output_template">Video download template</label>
               <textarea
                 id="output_template"
                 rows={3}
@@ -250,7 +403,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
               />
             </div>
             <div className="field">
-              <label htmlFor="music_output_template">Music output template</label>
+              <label htmlFor="music_output_template">Music download template</label>
               <textarea
                 id="music_output_template"
                 rows={2}
@@ -261,19 +414,18 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
             <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
               <h3 style={{ marginTop: 0 }}>Plex tip</h3>
               <p className="muted" style={{ marginBottom: "0.5rem" }}>
-                Point a separate Plex <strong>Home Videos</strong> library at your video library
-                root. Enable Local Media Assets so each channel uses{" "}
-                <span className="mono">poster.jpg</span> and per-file{" "}
-                <span className="mono">.nfo</span> synopsis. Keep YouTube out of Sonarr and your
-                main TV library.
+                Use a Plex <strong>TV Shows</strong> library pointed at the video library root, with
+                the <strong>Personal Media Shows</strong> agent and <strong>Local Media Assets</strong>{" "}
+                enabled. Sort episodes <strong>Oldest first</strong> and turn on{" "}
+                <strong>Use season titles</strong>.
               </p>
               <p className="muted" style={{ marginBottom: 0 }}>
-                Video files organize to{" "}
-                <span className="mono">
-                  Channel/Season XX/Show - SxxExx - Title [youtubeId].ext
-                </span>
-                . Music uses <span className="mono">Artist/Title.ext</span> with MusicBrainz tags
-                embedded on download (no YouTube id in the filename). Change the disk under{" "}
+                Each channel is a show (Uploads = Season 1, nested playlists = Season 2+), with{" "}
+                <span className="mono">poster.jpg</span> and{" "}
+                <span className="mono">seasonNN-poster.jpg</span> in the show folder. With Plex
+                Connect on, ytarr pushes episode titles, descriptions, air dates and season names
+                into Plex. Music uses <span className="mono">Artist/Title.m4a</span> with MusicBrainz
+                tags and cover art embedded. Change the disk under{" "}
                 <strong>System → Root Folders</strong> if the library lives on another drive.
               </p>
             </div>
@@ -287,7 +439,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
               <label htmlFor="default_quality">Default video quality</label>
               <select
                 id="default_quality"
-                value={form.default_quality || "best"}
+                value={form.default_quality || "1080p"}
                 onChange={set("default_quality")}
               >
                 {DEFAULT_QUALITY_OPTIONS.map((o) => (
@@ -297,7 +449,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 ))}
               </select>
             </div>
-            {(form.default_quality || "best") === "custom" && (
+            {(form.default_quality || "1080p") === "custom" && (
               <div className="field">
                 <label htmlFor="format">Custom video format selector</label>
                 <input id="format" value={form.format} onChange={set("format")} />
@@ -306,13 +458,38 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 </p>
               </div>
             )}
+            <div className="field">
+              <label htmlFor="video_codec">Preferred video codec</label>
+              <select id="video_codec" value={form.video_codec || "av1"} onChange={set("video_codec")}>
+                <option value="av1">AV1 → VP9 / H.265 → H.264 (smallest files, recommended)</option>
+                <option value="h264">H.264 (plays everywhere, larger files, max 1080p)</option>
+                <option value="any">yt-dlp default</option>
+              </select>
+              <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                Resolution always wins — ytarr never drops to a lower resolution to get a codec. Some
+                Plex clients (Apple TV, older Rokus / smart TVs) can&apos;t decode AV1 and will
+                transcode; pick H.264 per series for those. Series can override.
+              </p>
+            </div>
+            <div className="field">
+              <label htmlFor="video_container">Container</label>
+              <select
+                id="video_container"
+                value={form.video_container || ""}
+                onChange={set("video_container")}
+              >
+                <option value="">Auto (MP4 for H.264, otherwise MKV)</option>
+                <option value="mkv">MKV</option>
+                <option value="mp4">MP4 (prefers AAC audio)</option>
+              </select>
+            </div>
 
             <h3>Music</h3>
             <div className="field">
               <label htmlFor="default_music_quality">Default music quality</label>
               <select
                 id="default_music_quality"
-                value={form.default_music_quality || "best"}
+                value={coerceQualityForMedia(form.default_music_quality || "best", "audio") || "best"}
                 onChange={set("default_music_quality")}
               >
                 {DEFAULT_MUSIC_QUALITY_OPTIONS.map((o) => (
@@ -322,8 +499,10 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 ))}
               </select>
               <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
-                Applied when Media type is Music and the source uses Default quality. Extracts to m4a
-                (needs ffmpeg).
+                Applied when Media type is Music and the source uses Default quality. YouTube has no
+                true lossless audio (its best stream is ~130–160 kbps Opus). Lossless FLAC saves that
+                stream exactly as delivered with no second lossy encode (~5× the size of AAC). AAC
+                copies YouTube&apos;s ~128 kbps stream into .m4a untouched. Both embed cover art.
               </p>
             </div>
             {(form.default_music_quality || "best") === "custom" && (
@@ -439,7 +618,13 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 <small>Applies to both Video and Music downloads.</small>
               </span>
             </label>
-            {form.sponsorblock_remove && (
+            {!form.sponsorblock_remove &&
+              toggle(
+                "sponsorblock_mark",
+                "Mark segments as chapters instead",
+                "Keeps the full video and adds chapters for sponsor/intro/outro so you can skip them.",
+              )}
+            {(form.sponsorblock_remove || form.sponsorblock_mark) && (
               <>
                 <div className="field">
                   <label htmlFor="sb_video">Video categories</label>
@@ -644,6 +829,112 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 Refresh Plex now
               </button>
             </div>
+
+            {plexWarnings && plexWarnings.length > 0 && (
+              <div className="error" style={{ marginBottom: "1rem" }}>
+                <strong>Plex setup checks</strong>
+                <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.2rem" }}>
+                  {plexWarnings.map((w) => (
+                    <li key={w}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {plexWarnings && plexWarnings.length === 0 && form.plex_enabled && (
+              <p className="muted" style={{ marginTop: 0 }}>
+                Plex setup checks passed (library type, agent, and folder).
+              </p>
+            )}
+
+            <h3>Plex metadata</h3>
+            {toggle(
+              "plex_push_metadata",
+              "Push metadata to Plex",
+              "After scans, sets episode titles, descriptions and air dates, season names (playlist names; Uploads for the channel) and show summaries.",
+            )}
+            {toggle(
+              "plex_watch_sync",
+              "Read watched state from Plex",
+              "Shows watched badges and powers per-series delete-after-watched rules. Checked hourly.",
+            )}
+            {toggle(
+              "plex_empty_trash",
+              "Empty Plex trash after ytarr removes files",
+              "Only after ytarr's own renames, upgrades and deletes. Off keeps Plex's default behaviour.",
+            )}
+            <div className="toolbar" style={{ marginBottom: "1.25rem" }}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy || !form.plex_enabled}
+                onClick={() =>
+                  runBusy(async () => {
+                    await api.plexSync();
+                    setMessage("Plex metadata + watch sync started in the background.");
+                  })
+                }
+              >
+                Sync with Plex now
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() =>
+                  runBusy(async () => {
+                    setPlexWarnings((await api.plexHealth()).warnings);
+                  })
+                }
+              >
+                Re-check Plex setup
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() =>
+                  runBusy(async () => {
+                    setWatchPreview(await api.watchRulesPreview());
+                  })
+                }
+              >
+                Preview watch rules
+              </button>
+            </div>
+            {watchPreview && (
+              <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
+                <p style={{ marginTop: 0 }}>
+                  {watchPreview.dry_run
+                    ? `${watchPreview.items.length} episode(s) would be deleted by series watch rules.`
+                    : `Deleted ${watchPreview.deleted} episode(s).`}
+                </p>
+                {watchPreview.items.length > 0 && (
+                  <ul style={{ maxHeight: 220, overflow: "auto", paddingLeft: "1.2rem" }}>
+                    {watchPreview.items.map((i) => (
+                      <li key={i.video_db_id}>
+                        <strong>{i.source_title}</strong> — {i.title}{" "}
+                        <span className="muted">({i.reason})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {watchPreview.dry_run && watchPreview.items.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm(`Delete ${watchPreview.items.length} file(s) now?`)) return;
+                      runBusy(async () => {
+                        setWatchPreview(await api.watchRulesApply());
+                      });
+                    }}
+                  >
+                    Delete these now
+                  </button>
+                )}
+              </div>
+            )}
 
             <h3>Webhook / Discord</h3>
             <p className="muted" style={{ marginTop: 0 }}>

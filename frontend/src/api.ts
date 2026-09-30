@@ -17,6 +17,12 @@ export type Source = {
   parent_source_id?: number | null;
   tags?: string;
   season_number?: number;
+  naming_mode?: "episode" | "date";
+  video_codec?: string;
+  container?: string;
+  subtitles?: string;
+  delete_watched_days?: number;
+  keep_last?: number;
   last_checked: string | null;
   initialized: boolean;
   created_at: string;
@@ -34,11 +40,46 @@ export type Video = {
   published_at: string | null;
   duration: number | null;
   thumbnail_url: string | null;
+  description?: string | null;
+  episode_number?: number | null;
   file_path: string | null;
   status: string;
   error: string | null;
+  watched?: boolean;
+  watched_at?: string | null;
   source_title: string | null;
   created_at: string;
+};
+
+export type RenumberPreview = {
+  source_id: number;
+  items: {
+    video_db_id: number;
+    youtube_id: string;
+    title: string;
+    published_at: string | null;
+    status: string;
+    old_episode: number | null;
+    new_episode: number;
+    downloaded: boolean;
+  }[];
+  changed_count: number;
+  downloaded_changed_count: number;
+};
+
+export type WatchRulesResult = {
+  dry_run: boolean;
+  items: {
+    video_db_id: number;
+    source_id: number;
+    source_title: string;
+    youtube_id: string;
+    title: string;
+    file_path: string | null;
+    reason: string;
+  }[];
+  deleted: number;
+  errors: string[];
 };
 
 export type DownloadJob = {
@@ -86,6 +127,18 @@ export type Settings = {
   ytdlp_cookies_from_browser?: string;
   default_quality: string;
   default_music_quality: string;
+  video_codec?: string;
+  video_container?: string;
+  embed_metadata?: boolean;
+  embed_chapters?: boolean;
+  write_episode_thumbnails?: boolean;
+  write_subtitles?: boolean;
+  subtitle_langs?: string;
+  auto_subtitles?: boolean;
+  set_file_mtime?: boolean;
+  hardlink_twins?: boolean;
+  write_nfo?: boolean;
+  music_album_folders?: boolean;
   format: string;
   music_format: string;
   output_template: string;
@@ -95,6 +148,7 @@ export type Settings = {
   downloads_paused: boolean;
   nocheck_certificates: boolean;
   sponsorblock_remove: boolean;
+  sponsorblock_mark?: boolean;
   sponsorblock_categories_video: string;
   sponsorblock_categories_music: string;
   path_mappings: PathMapping[];
@@ -104,6 +158,9 @@ export type Settings = {
   plex_video_section_id?: string;
   plex_music_section_id?: string;
   plex_refresh_debounce_seconds?: number;
+  plex_push_metadata?: boolean;
+  plex_empty_trash?: boolean;
+  plex_watch_sync?: boolean;
   connect_webhook_url?: string;
   connect_on_download?: boolean;
   connect_on_failure?: boolean;
@@ -299,7 +356,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   dashboard: () => request<Dashboard>("/api/dashboard"),
-  health: () => request<Health>("/api/health"),
+  health: () => request<Health>("/api/system/health"),
+  pingHealth: () => request<Health>("/api/health"),
   ping: () => request<{ ok: boolean; app: string }>("/api/ping"),
   authStatus: () => request<AuthStatus>("/api/auth/status"),
   login: (username: string, password: string) =>
@@ -346,7 +404,7 @@ export const api = {
     const params = new URLSearchParams({ url, limit: String(limit) });
     return request<SearchResponse>(`/api/search/playlists?${params}`);
   },
-  playlistEntries: (url: string, limit = 100) => {
+  playlistEntries: (url: string, limit = 500) => {
     const params = new URLSearchParams({ url, limit: String(limit) });
     return request<PlaylistEntriesResponse>(`/api/search/entries?${params}`);
   },
@@ -394,9 +452,38 @@ export const api = {
       media_type?: string;
       tags?: string;
       parent_source_id?: number;
+      naming_mode?: "episode" | "date";
+      video_codec?: string;
+      container?: string;
+      subtitles?: string;
+      delete_watched_days?: number;
+      keep_last?: number;
     },
   ) =>
     request<Source>(`/api/sources/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  renumberPreview: (id: number) => request<RenumberPreview>(`/api/sources/${id}/renumber/preview`),
+  renumberApply: (id: number) =>
+    request<{ ok: boolean; renumbered: number; renamed: number; errors: string[] }>(
+      `/api/sources/${id}/renumber`,
+      { method: "POST" },
+    ),
+  refreshDates: (id: number) =>
+    request<{ ok: boolean }>(`/api/sources/${id}/refresh-dates`, { method: "POST" }),
+  watchRulesPreview: (sourceId?: number) =>
+    request<WatchRulesResult>(
+      `/api/watch-rules/preview${sourceId != null ? `?source_id=${sourceId}` : ""}`,
+    ),
+  watchRulesApply: (sourceId?: number) =>
+    request<WatchRulesResult>(
+      `/api/watch-rules/apply${sourceId != null ? `?source_id=${sourceId}` : ""}`,
+      { method: "POST" },
+    ),
+  namingPreview: (sourceId?: number) =>
+    request<{ example: string; date_example: string; music_example: string }>(
+      `/api/naming/preview${sourceId != null ? `?source_id=${sourceId}` : ""}`,
+    ),
+  plexHealth: () => request<{ warnings: string[] }>("/api/connect/plex/health"),
+  plexSync: () => request<{ ok: boolean }>("/api/connect/plex/sync", { method: "POST" }),
   deleteSource: (id: number, opts?: { deleteFiles?: boolean }) => {
     const q = opts?.deleteFiles ? "?delete_files=true" : "";
     return request<{
@@ -411,7 +498,7 @@ export const api = {
   refreshSourceMetadata: (id: number) =>
     request<Source>(`/api/sources/${id}/refresh-metadata`, { method: "POST" }),
   checkAllSources: () =>
-    request<{ ok: boolean; checked: number; results: Record<string, unknown>[] }>(
+    request<{ ok: boolean; async?: boolean; started?: boolean; checked?: number; results?: Record<string, unknown>[] }>(
       "/api/sources/check-all",
       { method: "POST" },
     ),

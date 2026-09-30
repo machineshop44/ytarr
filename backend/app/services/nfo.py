@@ -1,11 +1,15 @@
-"""Plex Local Media Assets / Home Videos NFO sidecars (synopsis/plot)."""
+"""Jellyfin / Kodi / Emby NFO sidecars (opt-in: Settings → write_nfo).
+
+Plex does not read NFO files; it gets metadata from embedded tags and the Plex API
+push in plex_metadata.py. TV libraries in Jellyfin/Kodi expect ``<episodedetails>``
+per episode and ``tvshow.nfo`` in the show folder.
+"""
 
 from __future__ import annotations
 
 import html
 import logging
 import re
-from datetime import datetime
 from pathlib import Path
 
 from ..models import MonitoredSource, Video
@@ -26,61 +30,72 @@ def nfo_path_for(media_file: Path) -> Path:
     return media_file.with_suffix(".nfo")
 
 
-def write_video_nfo(
+def _write(dest: Path, lines: list[str]) -> Path | None:
+    try:
+        dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return dest
+    except OSError as exc:
+        log.warning("Failed to write NFO %s: %s", dest, exc)
+        return None
+
+
+def write_episode_nfo(
     media_file: Path,
     video: Video,
     source: MonitoredSource | None = None,
     *,
     description: str | None = None,
 ) -> Path | None:
-    """Write a movie-style NFO next to the video so Home Videos shows a synopsis."""
     if not media_file or not media_file.exists():
         return None
-    if media_file.suffix.lower() in {".nfo", ".jpg", ".jpeg", ".png", ".txt"}:
-        return None
-
     plot = (description or getattr(video, "description", None) or "").strip()
     title = (video.title or media_file.stem or "Untitled").strip()
-    show = ""
-    if source:
-        show = (source.title or source.folder_name or "").strip()
-    premiered = ""
-    if video.published_at:
-        premiered = video.published_at.strftime("%Y-%m-%d")
-
+    show = (source.title or source.folder_name or "").strip() if source else ""
     season = int(getattr(source, "season_number", None) or 1) if source else 1
     episode = int(getattr(video, "episode_number", None) or 0) or None
 
     lines = [
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-        "<movie>",
+        "<episodedetails>",
         f"  <title>{_xml_text(title, max_len=500)}</title>",
     ]
     if show:
-        lines.append(f"  <studio>{_xml_text(show, max_len=200)}</studio>")
+        lines.append(f"  <showtitle>{_xml_text(show, max_len=200)}</showtitle>")
+    lines.append(f"  <season>{season}</season>")
+    if episode is not None:
+        lines.append(f"  <episode>{episode}</episode>")
     if plot:
         lines.append(f"  <plot>{_xml_text(plot)}</plot>")
-        lines.append(f"  <outline>{_xml_text(plot, max_len=2000)}</outline>")
-    if premiered:
-        lines.append(f"  <premiered>{premiered}</premiered>")
-        try:
-            year = datetime.strptime(premiered, "%Y-%m-%d").year
-            lines.append(f"  <year>{year}</year>")
-        except ValueError:
-            pass
-    if episode is not None:
-        lines.append(f"  <season>{season}</season>")
-        lines.append(f"  <episode>{episode}</episode>")
+    if video.published_at:
+        day = video.published_at.strftime("%Y-%m-%d")
+        lines.append(f"  <aired>{day}</aired>")
+        lines.append(f"  <premiered>{day}</premiered>")
+        lines.append(f"  <year>{video.published_at.year}</year>")
+    if video.duration:
+        lines.append(f"  <runtime>{max(1, int(video.duration) // 60)}</runtime>")
     lines.append(
         f'  <uniqueid type="youtube" default="true">{_xml_text(video.video_id, max_len=64)}</uniqueid>'
     )
-    lines.append("</movie>")
-    lines.append("")
+    lines.append("</episodedetails>")
+    return _write(nfo_path_for(media_file), lines)
 
-    dest = nfo_path_for(media_file)
-    try:
-        dest.write_text("\n".join(lines), encoding="utf-8")
-        return dest
-    except OSError as exc:
-        log.warning("Failed to write NFO %s: %s", dest, exc)
+
+def write_tvshow_nfo(show_folder: Path, source: MonitoredSource) -> Path | None:
+    if not show_folder.is_dir():
         return None
+    title = (source.title or source.folder_name or "Unknown").strip()
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        "<tvshow>",
+        f"  <title>{_xml_text(title, max_len=500)}</title>",
+        f"  <studio>YouTube</studio>",
+    ]
+    desc = (source.description or "").strip()
+    if desc:
+        lines.append(f"  <plot>{_xml_text(desc)}</plot>")
+    if source.yt_id:
+        lines.append(
+            f'  <uniqueid type="youtube" default="true">{_xml_text(source.yt_id, max_len=128)}</uniqueid>'
+        )
+    lines.append("</tvshow>")
+    return _write(show_folder / "tvshow.nfo", lines)

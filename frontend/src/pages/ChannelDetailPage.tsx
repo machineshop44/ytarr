@@ -5,6 +5,7 @@ import {
   type DownloadJob,
   type PlaylistEntryPreview,
   type RenameItem,
+  type RenumberPreview,
   type SearchHit,
   type Source,
   type Video,
@@ -62,6 +63,15 @@ export function ChannelDetailPage() {
   const [editQuality, setEditQuality] = useState("");
   const [editMediaType, setEditMediaType] = useState("video");
   const [editTags, setEditTags] = useState("");
+  const [editPlex, setEditPlex] = useState({
+    naming_mode: "episode" as "episode" | "date",
+    video_codec: "",
+    container: "",
+    subtitles: "",
+    delete_watched_days: 0,
+    keep_last: 0,
+  });
+  const [renumber, setRenumber] = useState<RenumberPreview | null>(null);
   const [ixOpen, setIxOpen] = useState(false);
   const [ixQuery, setIxQuery] = useState("");
   const [ixResults, setIxResults] = useState<
@@ -333,7 +343,7 @@ export function ChannelDetailPage() {
   const loadPlaylistPreview = async (key: string, url: string) => {
     setPreviewLoading((prev) => ({ ...prev, [key]: true }));
     try {
-      const res = await api.playlistEntries(url, 100);
+      const res = await api.playlistEntries(url, 500);
       setPreviewEntries((prev) => ({ ...prev, [key]: res.entries }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -470,14 +480,34 @@ export function ChannelDetailPage() {
     setEditTitle(source.title);
     setEditEnabled(source.enabled);
     setEditMode(source.monitor_mode || "all");
-    setEditQuality(source.quality || "");
+    setEditQuality(coerceQualityForMedia(source.quality || "", source.media_type || "video"));
     setEditMediaType(source.media_type || "video");
     setEditTags(source.tags || "");
+    setEditPlex({
+      naming_mode: source.naming_mode || "episode",
+      video_codec: source.video_codec || "",
+      container: source.container || "",
+      subtitles: source.subtitles || "",
+      delete_watched_days: source.delete_watched_days || 0,
+      keep_last: source.keep_last || 0,
+    });
     setEditOpen(true);
   };
 
   const saveEdit = async () => {
     if (!source) return;
+    const qualityChanged =
+      (editQuality || "").trim().toLowerCase() !== (source.quality || "").trim().toLowerCase();
+    if (qualityChanged && source.downloaded_count > 0) {
+      if (
+        !window.confirm(
+          `Change quality and re-queue ${source.downloaded_count} downloaded episode(s) for upgrade?\n\n` +
+            `Old files will be replaced when new downloads finish.`,
+        )
+      ) {
+        return;
+      }
+    }
     setBusyKey("edit");
     setError(null);
     try {
@@ -487,7 +517,20 @@ export function ChannelDetailPage() {
         quality: editQuality,
         media_type: editMediaType,
         tags: editTags,
+        ...editPlex,
       };
+      const namingChanged = editPlex.naming_mode !== (source.naming_mode || "episode");
+      if (
+        namingChanged &&
+        source.downloaded_count > 0 &&
+        !window.confirm(
+          `Switch to ${editPlex.naming_mode === "date" ? "date" : "episode"} naming and rename ` +
+            `${source.downloaded_count} file(s) on disk? Plex watch state may reset for renamed episodes.`,
+        )
+      ) {
+        setBusyKey(null);
+        return;
+      }
       // Never convert a one-shot video into full catalog monitoring via Edit
       if (source.monitor_mode !== "video") {
         body.monitor_mode = editMode;
@@ -495,7 +538,11 @@ export function ChannelDetailPage() {
       const updated = await api.patchSource(source.id, body);
       setSource(updated);
       setEditOpen(false);
-      setMessage("Series settings saved.");
+      setMessage(
+        qualityChanged && source.downloaded_count > 0
+          ? "Series settings saved — quality upgrades queued."
+          : "Series settings saved.",
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -758,6 +805,7 @@ export function ChannelDetailPage() {
             title={v.title}
             status={v.status}
             published={v.published_at ? new Date(v.published_at).toLocaleDateString() : null}
+            watched={v.watched}
             checked={trackIsMonitored(v.status)}
             busy={busyKey === `v-${v.id}`}
             onToggle={() => void toggleTrack(v)}
@@ -1244,10 +1292,45 @@ export function ChannelDetailPage() {
               <span className="mono">
                 {source.media_type === "audio"
                   ? "Artist / Title.ext (MusicBrainz tags)"
-                  : "Channel / Season XX / Show - SxxExx - Title [youtubeId].ext"}
+                  : source.naming_mode === "date"
+                    ? "Channel / Season XX / Show - YYYY-MM-DD - Title [youtubeId].ext"
+                    : "Channel / Season XX / Show - SxxExx - Title [youtubeId].ext"}
               </span>
             </p>
             <div className="row">
+              {source.media_type !== "audio" && (
+                <>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={renameBusy}
+                    title="Replace approximate catalog dates with real upload dates (downloaded episodes)"
+                    onClick={() => {
+                      void api
+                        .refreshDates(source.id)
+                        .then(() => setMessage("Fetching exact upload dates in the background…"))
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                    }}
+                  >
+                    Fetch exact dates
+                  </button>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={renameBusy}
+                    onClick={() => {
+                      setRenameBusy(true);
+                      void api
+                        .renumberPreview(source.id)
+                        .then(setRenumber)
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setRenameBusy(false));
+                    }}
+                  >
+                    Preview renumber
+                  </button>
+                </>
+              )}
               <button
                 className="btn"
                 type="button"
@@ -1266,6 +1349,74 @@ export function ChannelDetailPage() {
               </button>
             </div>
           </div>
+          {renumber && (
+            <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
+              <p style={{ marginTop: 0 }}>
+                Renumber oldest-first: <strong>{renumber.changed_count}</strong> episode number(s)
+                change, <strong>{renumber.downloaded_changed_count}</strong> of them downloaded (those
+                files get renamed; Plex watch state for them may reset once).
+              </p>
+              {renumber.changed_count > 0 && (
+                <div className="table-wrap" style={{ maxHeight: 260, overflow: "auto" }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Title</th>
+                        <th>Published</th>
+                        <th>Old</th>
+                        <th>New</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {renumber.items
+                        .filter((i) => i.old_episode !== i.new_episode)
+                        .map((i) => (
+                          <tr key={i.video_db_id}>
+                            <td>
+                              {i.title}
+                              {i.downloaded ? <span className="muted"> · on disk</span> : null}
+                            </td>
+                            <td className="mono">{i.published_at ? i.published_at.slice(0, 10) : "—"}</td>
+                            <td className="mono">{i.old_episode != null ? `E${i.old_episode}` : "—"}</td>
+                            <td className="mono">E{i.new_episode}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="row" style={{ marginTop: "0.75rem" }}>
+                <button className="btn" type="button" onClick={() => setRenumber(null)}>
+                  Close
+                </button>
+                {renumber.changed_count > 0 && (
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    disabled={renameBusy}
+                    onClick={() => {
+                      setRenameBusy(true);
+                      void api
+                        .renumberApply(source.id)
+                        .then((r) => {
+                          setRenumber(null);
+                          setMessage(
+                            `Renumbered ${r.renumbered} episode(s), renamed ${r.renamed} file(s)` +
+                              (r.errors.length ? ` — ${r.errors.length} error(s)` : "") +
+                              ".",
+                          );
+                          return loadRename(relatedSourceIds);
+                        })
+                        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                        .finally(() => setRenameBusy(false));
+                    }}
+                  >
+                    Apply renumber + rename
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div className="table-wrap">
             <table>
               <thead>
@@ -1434,6 +1585,105 @@ export function ChannelDetailPage() {
                   Comma-separated labels for library filters.
                 </p>
               </div>
+              {editMediaType !== "audio" && (
+                <>
+                  <h3 style={{ margin: "1rem 0 0.5rem" }}>Plex options</h3>
+                  <div className="field">
+                    <label htmlFor="edit-naming">Episode naming</label>
+                    <select
+                      id="edit-naming"
+                      value={editPlex.naming_mode}
+                      onChange={(e) =>
+                        setEditPlex((p) => ({
+                          ...p,
+                          naming_mode: e.target.value as "episode" | "date",
+                        }))
+                      }
+                    >
+                      <option value="episode">Episode numbers — Show - S01E05 - Title</option>
+                      <option value="date">Air date — Show - 2024-03-15 - Title</option>
+                    </select>
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                      Date naming never needs renumbering, but Plex merges two uploads on the same
+                      day into one episode.
+                    </p>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-codec">Video codec</label>
+                    <select
+                      id="edit-codec"
+                      value={editPlex.video_codec}
+                      onChange={(e) => setEditPlex((p) => ({ ...p, video_codec: e.target.value }))}
+                    >
+                      <option value="">Default (Settings)</option>
+                      <option value="av1">AV1 → VP9 / H.265 → H.264</option>
+                      <option value="h264">H.264 — plays everywhere (max 1080p)</option>
+                      <option value="any">yt-dlp default</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-container">Container</label>
+                    <select
+                      id="edit-container"
+                      value={editPlex.container}
+                      onChange={(e) => setEditPlex((p) => ({ ...p, container: e.target.value }))}
+                    >
+                      <option value="">Default (Settings)</option>
+                      <option value="mkv">MKV</option>
+                      <option value="mp4">MP4</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-subs">Subtitles</label>
+                    <select
+                      id="edit-subs"
+                      value={editPlex.subtitles}
+                      onChange={(e) => setEditPlex((p) => ({ ...p, subtitles: e.target.value }))}
+                    >
+                      <option value="">Default (Settings)</option>
+                      <option value="on">On</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </div>
+                  <div className="row">
+                    <div className="field grow">
+                      <label htmlFor="edit-del-watched">Delete after watched (days)</label>
+                      <input
+                        id="edit-del-watched"
+                        type="number"
+                        min={0}
+                        value={editPlex.delete_watched_days}
+                        onChange={(e) =>
+                          setEditPlex((p) => ({
+                            ...p,
+                            delete_watched_days: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="field grow">
+                      <label htmlFor="edit-keep-last">Keep newest episodes</label>
+                      <input
+                        id="edit-keep-last"
+                        type="number"
+                        min={0}
+                        value={editPlex.keep_last}
+                        onChange={(e) =>
+                          setEditPlex((p) => ({
+                            ...p,
+                            keep_last: Math.max(0, Number(e.target.value) || 0),
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <p className="muted" style={{ margin: "0 0 0.5rem", fontSize: "0.82rem" }}>
+                    0 = off. Deleted episodes become Ignored so they aren&apos;t downloaded again.
+                    Watched state comes from Plex (Settings → Connect). Preview what would be deleted
+                    under Settings → Connect → Preview watch rules.
+                  </p>
+                </>
+              )}
               <p className="muted" style={{ marginTop: "0.85rem", marginBottom: 0 }}>
                 Path folder: <span className="mono">{source.folder_name}</span>
               </p>

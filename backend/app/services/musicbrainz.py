@@ -136,6 +136,98 @@ def lookup_recording(artist: str, title: str) -> MusicBrainzMatch | None:
     return match
 
 
+def _embed_mp4_tags(
+    path: Path,
+    *,
+    title: str,
+    artist: str,
+    album: str,
+    album_artist: str,
+    year: int | None,
+    youtube_id: str | None,
+    mb: MusicBrainzMatch | None,
+) -> bool:
+    """iTunes atoms via mutagen — keeps embedded cover art and writes the freeform
+    ``----:com.apple.iTunes:MusicBrainz *`` atoms Plex reads (ffmpeg drops those)."""
+    try:
+        from mutagen.mp4 import MP4, MP4FreeForm
+    except ImportError:
+        return False
+    try:
+        audio = MP4(str(path))
+        if audio.tags is None:
+            audio.add_tags()
+        tags = audio.tags
+        tags["\xa9nam"] = [title]
+        tags["\xa9ART"] = [artist]
+        tags["aART"] = [album_artist]
+        tags["\xa9alb"] = [album]
+        if year:
+            tags["\xa9day"] = [str(year)]
+        if youtube_id:
+            tags["\xa9cmt"] = [f"youtube-id={youtube_id}"]
+
+        def _ff(key: str, value: str | None) -> None:
+            atom = f"----:com.apple.iTunes:{key}"
+            if value:
+                tags[atom] = [MP4FreeForm(value.encode("utf-8"))]
+
+        if mb:
+            _ff("MusicBrainz Track Id", mb.recording_id)
+            _ff("MusicBrainz Artist Id", mb.artist_id)
+            _ff("MusicBrainz Album Id", mb.release_id)
+            _ff("MusicBrainz Album Artist Id", mb.artist_id)
+        audio.save()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("mutagen tag write failed for %s: %s", path.name, exc)
+        return False
+
+
+def _embed_flac_tags(
+    path: Path,
+    *,
+    title: str,
+    artist: str,
+    album: str,
+    album_artist: str,
+    year: int | None,
+    youtube_id: str | None,
+    mb: MusicBrainzMatch | None,
+) -> bool:
+    """Vorbis comments via mutagen (keeps the embedded cover picture)."""
+    try:
+        from mutagen.flac import FLAC
+    except ImportError:
+        return False
+    try:
+        audio = FLAC(str(path))
+        if audio.tags is None:
+            audio.add_tags()
+        audio["TITLE"] = title
+        audio["ARTIST"] = artist
+        audio["ALBUMARTIST"] = album_artist
+        audio["ALBUM"] = album
+        if year:
+            audio["DATE"] = str(year)
+        if youtube_id:
+            audio["COMMENT"] = f"youtube-id={youtube_id}"
+        if mb:
+            for key, value in (
+                ("MUSICBRAINZ_TRACKID", mb.recording_id),
+                ("MUSICBRAINZ_ARTISTID", mb.artist_id),
+                ("MUSICBRAINZ_ALBUMID", mb.release_id),
+                ("MUSICBRAINZ_ALBUMARTISTID", mb.artist_id),
+            ):
+                if value:
+                    audio[key] = value
+        audio.save()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.warning("mutagen FLAC tag write failed for %s: %s", path.name, exc)
+        return False
+
+
 def embed_audio_tags(
     path: Path,
     *,
@@ -145,16 +237,40 @@ def embed_audio_tags(
     album_artist: str | None = None,
     youtube_id: str | None = None,
     mb: MusicBrainzMatch | None = None,
+    year: int | None = None,
 ) -> bool:
-    """Write ID3/iTunes-style tags with ffmpeg (required for m4a music downloads)."""
-    ffmpeg = ytdlp.resolve_ffmpeg()
-    if not ffmpeg or not path.exists():
+    """Write tags: mutagen for m4a/mp4 and FLAC, ffmpeg for anything else."""
+    if not path.exists():
         return False
 
-    album = (album or (mb.release_title if mb else None) or "YouTube").strip()
+    album = ((mb.release_title if mb else None) or album or "Singles").strip()
     album_artist = (album_artist or artist).strip()
     track_title = (mb.recording_title if mb else title).strip() or title
     track_artist = (mb.artist_name if mb else artist).strip() or artist
+
+    suffix = path.suffix.lower()
+    writer = (
+        _embed_mp4_tags
+        if suffix in {".m4a", ".mp4", ".m4b"}
+        else _embed_flac_tags
+        if suffix == ".flac"
+        else None
+    )
+    if writer and writer(
+        path,
+        title=track_title,
+        artist=track_artist,
+        album=album,
+        album_artist=album_artist,
+        year=year,
+        youtube_id=youtube_id,
+        mb=mb,
+    ):
+        return True
+
+    ffmpeg = ytdlp.resolve_ffmpeg()
+    if not ffmpeg:
+        return False
 
     tmp = path.with_name(path.stem + ".__ytarr_tag__" + path.suffix)
     args = [
@@ -166,8 +282,6 @@ def embed_audio_tags(
         "0",
         "-c",
         "copy",
-        "-map_metadata",
-        "-1",
         "-metadata",
         f"title={track_title}",
         "-metadata",
@@ -225,6 +339,8 @@ def enrich_music_file(
     title: str,
     artist: str,
     youtube_id: str | None = None,
+    album: str | None = None,
+    year: int | None = None,
 ) -> MusicBrainzMatch | None:
     """Lookup MusicBrainz and embed tags. Returns the match if found."""
     mb = lookup_recording(artist, title)
@@ -232,7 +348,9 @@ def enrich_music_file(
         path,
         title=title,
         artist=artist,
+        album=album,
         youtube_id=youtube_id,
         mb=mb,
+        year=year,
     )
     return mb

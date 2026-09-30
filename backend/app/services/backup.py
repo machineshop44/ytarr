@@ -92,7 +92,7 @@ def list_backups() -> list[dict[str, Any]]:
 
 
 def restore_backup(name: str) -> dict[str, Any]:
-    """Restore config/DB from a zip. Caller must restart the app before using the DB again."""
+    """Restore config/DB from a zip. Disposes the live engine; restart required."""
     safe = Path(name).name
     src = backup_dir() / safe
     if not src.exists():
@@ -101,6 +101,16 @@ def restore_backup(name: str) -> dict[str, Any]:
     config_path = config_file_path()
     data_dir = Path(cfg.data_dir)
     restored: list[str] = []
+
+    # Stop using the live SQLite connection before replacing files
+    try:
+        from .. import db as db_mod
+
+        db_mod.SessionLocal.close_all()
+        db_mod.engine.dispose()
+    except Exception:
+        pass
+
     with zipfile.ZipFile(src, "r") as zf:
         names = zf.namelist()
         if "config.yaml" in names:
@@ -124,4 +134,9 @@ def restore_backup(name: str) -> dict[str, Any]:
                         pass
                 shutil.move(str(tmp), str(target))
                 restored.append(Path(n).name)
-    return {"ok": True, "restored": restored, "restart_required": True}
+    return {
+        "ok": True,
+        "restored": restored,
+        "restart_required": True,
+        "message": "Restore complete — Quit ytarr fully and restart before using the app.",
+    }

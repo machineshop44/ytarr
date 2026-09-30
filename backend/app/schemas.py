@@ -11,7 +11,7 @@ class SourceCreate(BaseModel):
     # all = download entire channel/playlist now + keep monitoring
     # none = list catalog but never auto-queue (structure only / episode picks)
     # video = download this one video only
-    mode: str = Field(default="all", pattern="^(new|all|video|none)$")
+    mode: str = Field(default="new", pattern="^(new|all|video|none)$")
     # Empty = inherit Settings default_quality
     quality: str = ""
     # video = library_root; audio = extract to music_library_root
@@ -95,6 +95,12 @@ class SourceUpdate(BaseModel):
     media_type: str | None = Field(default=None, pattern="^(video|audio)$")
     tags: str | None = None
     parent_source_id: int | None = None
+    naming_mode: str | None = Field(default=None, pattern="^(episode|date)$")
+    video_codec: str | None = Field(default=None, pattern="^(|av1|h264|any)$")
+    container: str | None = Field(default=None, pattern="^(|mkv|mp4)$")
+    subtitles: str | None = Field(default=None, pattern="^(|on|off)$")
+    delete_watched_days: int | None = Field(default=None, ge=0, le=3650)
+    keep_last: int | None = Field(default=None, ge=0, le=100000)
 
 
 class SourceOut(BaseModel):
@@ -116,6 +122,12 @@ class SourceOut(BaseModel):
     parent_source_id: int | None = None
     tags: str = ""
     season_number: int = 1
+    naming_mode: str = "episode"
+    video_codec: str = ""
+    container: str = ""
+    subtitles: str = ""
+    delete_watched_days: int = 0
+    keep_last: int = 0
     last_checked: datetime | None
     initialized: bool
     created_at: datetime
@@ -136,10 +148,14 @@ class VideoOut(BaseModel):
     published_at: datetime | None
     duration: int | None
     thumbnail_url: str | None
+    description: str | None = None
+    episode_number: int | None = None
     file_path: str | None
     status: str
     error: str | None
     retry_count: int = 0
+    watched: bool = False
+    watched_at: datetime | None = None
     source_title: str | None = None
     created_at: datetime
 
@@ -177,8 +193,20 @@ class SettingsOut(BaseModel):
     ffmpeg_path: str = ""
     ytdlp_cookies_path: str = ""
     ytdlp_cookies_from_browser: str = ""
-    default_quality: str = "best"
+    default_quality: str = "1080p"
     default_music_quality: str = "best"
+    video_codec: str = "av1"
+    video_container: str = ""
+    embed_metadata: bool = True
+    embed_chapters: bool = True
+    write_episode_thumbnails: bool = True
+    write_subtitles: bool = False
+    subtitle_langs: str = "en.*"
+    auto_subtitles: bool = False
+    set_file_mtime: bool = True
+    hardlink_twins: bool = True
+    write_nfo: bool = False
+    music_album_folders: bool = False
     format: str
     music_format: str = "ba/b"
     output_template: str
@@ -187,7 +215,8 @@ class SettingsOut(BaseModel):
     concurrent_downloads: int
     downloads_paused: bool = False
     nocheck_certificates: bool
-    sponsorblock_remove: bool = True
+    sponsorblock_remove: bool = False
+    sponsorblock_mark: bool = False
     sponsorblock_categories_video: str = "sponsor,selfpromo,interaction,intro,outro"
     sponsorblock_categories_music: str = (
         "music_offtopic,sponsor,selfpromo,interaction,intro,outro"
@@ -199,6 +228,9 @@ class SettingsOut(BaseModel):
     plex_video_section_id: str = ""
     plex_music_section_id: str = ""
     plex_refresh_debounce_seconds: int = 45
+    plex_push_metadata: bool = True
+    plex_empty_trash: bool = False
+    plex_watch_sync: bool = True
     connect_webhook_url: str = ""
     connect_on_download: bool = True
     connect_on_failure: bool = True
@@ -225,6 +257,22 @@ class SettingsUpdate(BaseModel):
     ytdlp_cookies_from_browser: str | None = None
     default_quality: str | None = None
     default_music_quality: str | None = None
+    video_codec: str | None = Field(default=None, pattern="^(av1|h264|any)$")
+    video_container: str | None = Field(default=None, pattern="^(|mkv|mp4)$")
+    embed_metadata: bool | None = None
+    embed_chapters: bool | None = None
+    write_episode_thumbnails: bool | None = None
+    write_subtitles: bool | None = None
+    subtitle_langs: str | None = None
+    auto_subtitles: bool | None = None
+    set_file_mtime: bool | None = None
+    hardlink_twins: bool | None = None
+    write_nfo: bool | None = None
+    music_album_folders: bool | None = None
+    sponsorblock_mark: bool | None = None
+    plex_push_metadata: bool | None = None
+    plex_empty_trash: bool | None = None
+    plex_watch_sync: bool | None = None
     format: str | None = None
     music_format: str | None = None
     output_template: str | None = None
@@ -351,6 +399,47 @@ class RenameApplyOut(BaseModel):
     skipped: int
     planned: int
     errors: list[str]
+
+
+class RenumberItemOut(BaseModel):
+    video_db_id: int
+    youtube_id: str
+    title: str
+    published_at: datetime | None = None
+    status: str
+    old_episode: int | None = None
+    new_episode: int
+    downloaded: bool = False
+
+
+class RenumberPreviewOut(BaseModel):
+    source_id: int
+    items: list[RenumberItemOut]
+    changed_count: int
+    downloaded_changed_count: int
+
+
+class WatchRuleItemOut(BaseModel):
+    video_db_id: int
+    source_id: int
+    source_title: str
+    youtube_id: str
+    title: str
+    file_path: str | None = None
+    reason: str
+
+
+class WatchRulesOut(BaseModel):
+    dry_run: bool
+    items: list[WatchRuleItemOut]
+    deleted: int = 0
+    errors: list[str] = []
+
+
+class NamingPreviewOut(BaseModel):
+    example: str
+    date_example: str
+    music_example: str
 
 
 class DashboardOut(BaseModel):

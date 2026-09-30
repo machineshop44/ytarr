@@ -32,6 +32,24 @@ def _ytdlp_update_job() -> None:
         pass
 
 
+def _plex_watch_job() -> None:
+    """Pull Plex watch state / push metadata, then apply per-series watch rules."""
+    cfg = get_config()
+    if not getattr(cfg, "plex_enabled", False):
+        return
+    try:
+        from . import plex_metadata, watch
+
+        plex_metadata.sync_section()
+        db = SessionLocal()
+        try:
+            watch.apply(db, dry_run=False)
+        finally:
+            db.close()
+    except Exception:
+        pass
+
+
 def start_scheduler() -> BackgroundScheduler:
     global _scheduler
     if _scheduler and _scheduler.running:
@@ -68,6 +86,17 @@ def start_scheduler() -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
+    )
+    scheduler.add_job(
+        _plex_watch_job,
+        "interval",
+        minutes=60,
+        id="plex_sync",
+        name="Plex metadata + watch rules",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3),
     )
     scheduler.start()
     _scheduler = scheduler

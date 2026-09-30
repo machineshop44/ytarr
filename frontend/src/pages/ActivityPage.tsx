@@ -149,7 +149,7 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
               onClick={() => {
                 if (
                   !window.confirm(
-                    "Clear the entire download queue and pause downloads?\n\nQueued items become ignored.",
+                    "Clear the entire download queue and pause downloads?\n\nQueued/downloading items return to Wanted (not Blocklist). Other Missing episodes are left alone.",
                   )
                 ) {
                   return;

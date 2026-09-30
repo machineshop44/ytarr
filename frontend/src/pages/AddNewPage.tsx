@@ -22,7 +22,7 @@ function defaultKindForMedia(mediaType: "video" | "audio"): SearchKind {
 
 function defaultModeForKind(kind: SearchKind): AddMode {
   if (kind === "video") return "video";
-  return "all";
+  return "new";
 }
 
 function formatDuration(seconds: number | null): string {
@@ -75,7 +75,7 @@ export function AddNewPage() {
   const [results, setResults] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [addingUrl, setAddingUrl] = useState<string | null>(null);
-  const [addMode, setAddMode] = useState<AddMode>("all");
+  const [addMode, setAddMode] = useState<AddMode>("new");
   const [quality, setQuality] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);

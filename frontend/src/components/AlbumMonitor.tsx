@@ -83,6 +83,7 @@ type TrackMonitorRowProps = {
   title: string;
   status: string;
   published?: string | null;
+  watched?: boolean;
   checked: boolean;
   busy?: boolean;
   onToggle: () => void;
@@ -94,6 +95,7 @@ export function TrackMonitorRow({
   title,
   status,
   published,
+  watched,
   checked,
   busy,
   onToggle,
@@ -116,6 +118,11 @@ export function TrackMonitorRow({
       <td className="episode-air mono muted">{published || "—"}</td>
       <td className="episode-status">
         <span className={`badge ${status}`}>{status}</span>
+        {watched ? (
+          <span className="badge completed" title="Watched in Plex" style={{ marginLeft: 4 }}>
+            watched
+          </span>
+        ) : null}
       </td>
     </tr>
   );

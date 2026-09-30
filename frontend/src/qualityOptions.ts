@@ -2,6 +2,7 @@ export const QUALITY_OPTIONS = [
   { value: "", label: "Default (Settings)" },
   { value: "best", label: "Best available" },
   { value: "2160p", label: "2160p (4K) or lower" },
+  { value: "1440p", label: "1440p (2K) or lower" },
   { value: "1080p", label: "1080p or lower" },
   { value: "720p", label: "720p or lower" },
   { value: "480p", label: "480p or lower" },
@@ -12,6 +13,7 @@ export const QUALITY_OPTIONS = [
 export const DEFAULT_QUALITY_OPTIONS = [
   { value: "best", label: "Best available" },
   { value: "2160p", label: "2160p (4K) or lower" },
+  { value: "1440p", label: "1440p (2K) or lower" },
   { value: "1080p", label: "1080p or lower" },
   { value: "720p", label: "720p or lower" },
   { value: "480p", label: "480p or lower" },
@@ -22,25 +24,19 @@ export const DEFAULT_QUALITY_OPTIONS = [
 /** Per-source / Add New quality when Media type is Music. */
 export const MUSIC_QUALITY_OPTIONS = [
   { value: "", label: "Default (Settings)" },
-  { value: "best", label: "Best available" },
-  { value: "320k", label: "320 kbps or lower" },
-  { value: "192k", label: "192 kbps or lower" },
-  { value: "128k", label: "128 kbps or lower" },
-  { value: "64k", label: "64 kbps or lower" },
-  { value: "worst", label: "Worst (smallest)" },
+  { value: "best", label: "Lossless FLAC (best stream, no re-encode)" },
+  { value: "aac", label: "AAC ~128 kbps .m4a (original, smallest)" },
   { value: "custom", label: "Custom format string" },
 ] as const;
 
 /** Settings → Quality default for music downloads. */
 export const DEFAULT_MUSIC_QUALITY_OPTIONS = [
-  { value: "best", label: "Best available" },
-  { value: "320k", label: "320 kbps or lower" },
-  { value: "192k", label: "192 kbps or lower" },
-  { value: "128k", label: "128 kbps or lower" },
-  { value: "64k", label: "64 kbps or lower" },
-  { value: "worst", label: "Worst (smallest)" },
+  { value: "best", label: "Lossless FLAC (best stream, no re-encode)" },
+  { value: "aac", label: "AAC ~128 kbps .m4a (original, smallest)" },
   { value: "custom", label: "Custom format string" },
 ] as const;
+
+const LEGACY_MUSIC_QUALITY = new Set(["320k", "192k", "128k", "64k", "worst"]);
 
 export const MEDIA_TYPE_OPTIONS = [
   { value: "video", label: "Video — library root" },
@@ -67,13 +63,18 @@ export function coerceQualityForMedia(quality: string, mediaType: string): strin
   const audio = (mediaType || "video").trim().toLowerCase() === "audio";
   const allowed = audio ? MUSIC_QUALITY_VALUES : VIDEO_QUALITY_VALUES;
   if (allowed.has(q)) return q;
-  if (q === "best" || q === "worst" || q === "custom") return q;
+  if (q === "best" || q === "custom") return q;
+  if (audio && LEGACY_MUSIC_QUALITY.has(q)) return "aac";
+  if (q === "worst") return q;
   return "";
 }
 
 export function qualityLabel(quality: string | undefined, mediaType?: string): string {
-  const q = (quality || "").trim().toLowerCase();
+  let q = (quality || "").trim().toLowerCase();
+  const audio = (mediaType || "video").trim().toLowerCase() === "audio";
+  if (audio && q === "best") return "Lossless FLAC";
   if (!q || q === "best") return "Any";
+  if (audio && LEGACY_MUSIC_QUALITY.has(q)) q = "aac";
   const opts = qualityOptionsFor(mediaType || "video");
   const hit = opts.find((o) => o.value === q);
   return hit?.label ?? q;

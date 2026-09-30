@@ -27,6 +27,8 @@ def _find_downloaded_file(
     prefer_dirs: list[Path] | None = None,
 ) -> Path | None:
     """Look for a completed file under the show folder only — never the whole library."""
+    from .rename import is_media_file
+
     needles = (f"[{video_id}]", f"({video_id})")
 
     def _scan(root: Path, *, recursive: bool) -> Path | None:
@@ -35,7 +37,7 @@ def _find_downloaded_file(
         try:
             iterator = root.rglob("*") if recursive else root.iterdir()
             for path in iterator:
-                if path.is_file() and any(n in path.name for n in needles):
+                if path.is_file() and is_media_file(path) and any(n in path.name for n in needles):
                     return path
         except OSError:
             return None
@@ -301,7 +303,7 @@ def cancel_job_process(job_id: int) -> bool:
 
 
 def cancel_all_queued(db: Session) -> int:
-    """Cancel every queued/downloading job and mark those videos ignored (panic stop)."""
+    """Cancel every queued/downloading job; return videos to Wanted (not Blocklist)."""
     jobs = (
         db.query(DownloadJob)
         .filter(DownloadJob.status.in_(["queued", "downloading"]))
@@ -323,17 +325,11 @@ def cancel_all_queued(db: Session) -> int:
             VideoStatus.WANTED.value,
             VideoStatus.DOWNLOADING.value,
         }:
-            video.status = VideoStatus.IGNORED.value
-            video.error = job.error
+            video.status = VideoStatus.WANTED.value
+            video.error = None
             db.add(video)
         n += 1
-    # Also clear wanted that never got a job yet
-    wanted = db.query(Video).filter(Video.status == VideoStatus.WANTED.value).all()
-    for video in wanted:
-        video.status = VideoStatus.IGNORED.value
-        video.error = "Cancelled (queue cleared)"
-        db.add(video)
-        n += 1
+    # Leave other Wanted rows alone — Clear Queue is not "ignore Missing"
     db.commit()
     for jid in downloading_ids:
         ytdlp.kill_download_process(jid)
@@ -424,16 +420,13 @@ def process_next_download() -> bool:
             .first()
         )
         if twin and twin.file_path and Path(twin.file_path).exists():
-            import shutil
-
             from . import rename
 
             twin_path = Path(twin.file_path)
             dest = twin_path
             try:
-                # Copy first so organize never moves the twin's only file
-                tmp = twin_path.parent / f".ytarr-twin-{video.video_id}{twin_path.suffix}"
-                shutil.copy2(twin_path, tmp)
+                # Clone first so organize never moves the twin's only file
+                tmp = rename.clone_for_twin(twin_path, video.video_id)
                 dest = rename.organize_downloaded_file(db, video, source, tmp)
                 if dest.exists() and tmp.exists() and dest.resolve() != tmp.resolve():
                     try:
@@ -441,7 +434,17 @@ def process_next_download() -> bool:
                     except OSError:
                         pass
             except Exception:
-                dest = twin_path
+                # Never fall back to sharing the twin's only file
+                job.status = "failed"
+                job.error = "Twin copy/organize failed"
+                job.finished_at = datetime.utcnow()
+                video.status = VideoStatus.WANTED.value
+                video.file_path = None
+                video.error = job.error
+                db.add(job)
+                db.add(video)
+                db.commit()
+                return True
             job.status = "completed"
             job.progress = 100.0
             job.finished_at = datetime.utcnow()
@@ -452,6 +455,14 @@ def process_next_download() -> bool:
             db.add(job)
             db.add(video)
             db.commit()
+            try:
+                from . import plex
+
+                plex.notify_library_changed(
+                    host_file_path=dest, media_type=getattr(source, "media_type", "video") or "video"
+                )
+            except Exception:
+                pass
             return True
 
         free = _free_bytes(library_root)
@@ -487,22 +498,27 @@ def process_next_download() -> bool:
             media_type=media_type,
             default_music_quality=music_default,
         )
-        audio_q = (
-            quality.resolve_audio_ffmpeg_quality(src_quality, default_quality=music_default)
+        audio_fmt = (
+            quality.resolve_audio_format(src_quality, default_quality=music_default)
             if extract_audio
-            else "0"
+            else "m4a"
         )
+        video_codec_snap = (getattr(source, "video_codec", "") or "").strip() or cfg.video_codec
+        container_snap = (getattr(source, "container", "") or "").strip() or cfg.video_container
+        subs_override = (getattr(source, "subtitles", "") or "").strip().lower()
+        subs_snap = cfg.write_subtitles if subs_override not in {"on", "off"} else subs_override == "on"
 
-        sb_cats: str | None = None
-        if getattr(cfg, "sponsorblock_remove", True):
-            if extract_audio:
-                sb_cats = getattr(cfg, "sponsorblock_categories_music", None) or (
-                    "music_offtopic,sponsor,selfpromo,interaction,intro,outro"
-                )
-            else:
-                sb_cats = getattr(cfg, "sponsorblock_categories_video", None) or (
-                    "sponsor,selfpromo,interaction,intro,outro"
-                )
+        sb_categories = (
+            getattr(cfg, "sponsorblock_categories_music", None)
+            or "music_offtopic,sponsor,selfpromo,interaction,intro,outro"
+            if extract_audio
+            else getattr(cfg, "sponsorblock_categories_video", None)
+            or "sponsor,selfpromo,interaction,intro,outro"
+        )
+        sb_cats: str | None = sb_categories if cfg.sponsorblock_remove else None
+        sb_mark: str | None = (
+            sb_categories if cfg.sponsorblock_mark and not cfg.sponsorblock_remove else None
+        )
 
         # Release the DB connection for the long yt-dlp run
         db.close()
@@ -522,9 +538,18 @@ def process_next_download() -> bool:
             format_selector=fmt,
             progress_cb=on_progress,
             extract_audio=extract_audio_snap,
-            audio_quality=audio_q,
+            audio_format=audio_fmt,
             sponsorblock_categories=sb_cats,
             job_id=job_id,
+            video_codec=video_codec_snap,
+            container=container_snap,
+            embed_metadata=cfg.embed_metadata,
+            embed_chapters=cfg.embed_chapters,
+            write_thumbnail=cfg.write_episode_thumbnails,
+            write_subtitles=subs_snap,
+            subtitle_langs=cfg.subtitle_langs,
+            auto_subtitles=cfg.auto_subtitles,
+            sponsorblock_mark_categories=sb_mark,
         )
 
         db = SessionLocal()
@@ -540,9 +565,15 @@ def process_next_download() -> bool:
                 job.status = "cancelled"
                 job.finished_at = job.finished_at or datetime.utcnow()
                 job.error = job.error or "Cancelled"
-                video.status = VideoStatus.IGNORED.value
+                # Cancel returns to Wanted; only keep Ignored if user ignored mid-download
+                if video.status != VideoStatus.IGNORED.value:
+                    video.status = VideoStatus.WANTED.value
+                    video.error = None
                 if file_path:
-                    video.file_path = str(file_path)
+                    # Incomplete download — do not keep partial as library file
+                    from . import rename
+
+                    rename.delete_media_with_sidecars(Path(file_path))
                 db.add(job)
                 db.add(video)
                 db.commit()
@@ -582,6 +613,15 @@ def process_next_download() -> bool:
             video.retry_count = 0
             from . import musicbrainz, rename
 
+            info = ytdlp.read_info_json(resolved)
+            if info:
+                if info.upload_date:
+                    video.published_at = info.upload_date
+                    video.published_exact = True
+                if info.description and not (video.description or "").strip():
+                    video.description = info.description
+                if info.duration and not video.duration:
+                    video.duration = info.duration
             organized = rename.organize_downloaded_file(db, video, source, resolved)
             video.file_path = str(organized)
             if extract_audio and organized.exists():
@@ -592,19 +632,9 @@ def process_next_download() -> bool:
                         title=video.title or organized.stem,
                         artist=artist,
                         youtube_id=video.video_id,
+                        album=rename.music_album_name(source) if source else None,
+                        year=video.published_at.year if video.published_at else None,
                     )
-                except Exception:
-                    pass
-            elif not extract_audio and organized.exists() and not (video.description or "").strip():
-                try:
-                    from . import ytdlp as ytdlp_svc
-
-                    desc = ytdlp_svc.fetch_video_description(video.video_id)
-                    if desc:
-                        video.description = desc
-                        from . import nfo
-
-                        nfo.write_video_nfo(organized, video, source, description=desc)
                 except Exception:
                     pass
             db.add(job)
@@ -616,6 +646,8 @@ def process_next_download() -> bool:
                 plex.notify_library_changed(
                     host_file_path=video.file_path or str(organized),
                     media_type=getattr(source, "media_type", "video") or "video",
+                    # organize may have replaced an older copy (quality upgrade)
+                    removed=True,
                 )
             except Exception:
                 pass

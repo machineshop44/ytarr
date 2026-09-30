@@ -1307,17 +1307,60 @@ def list_entries(
     return entries
 
 
-def fetch_video_description(video_id: str) -> str | None:
-    """Best-effort YouTube description for NFO synopsis (flat lists often omit it)."""
+@dataclass
+class VideoInfo:
+    upload_date: datetime | None = None
+    description: str | None = None
+    title: str | None = None
+    duration: int | None = None
+
+
+def _video_info_from_dict(item: dict[str, Any]) -> VideoInfo:
+    desc = item.get("description")
+    text = str(desc).strip() if desc else None
+    if text and len(text) > 8000:
+        text = text[:7999].rstrip() + "…"
+    duration = item.get("duration")
+    return VideoInfo(
+        upload_date=_parse_upload_date(item.get("upload_date") or item.get("release_date")),
+        description=text or None,
+        title=str(item["title"]) if item.get("title") else None,
+        duration=int(duration) if isinstance(duration, (int, float)) and duration else None,
+    )
+
+
+def info_json_path(media: Path) -> Path:
+    return media.parent / f"{media.stem}.info.json"
+
+
+def read_info_json(media: Path, *, delete: bool = True) -> VideoInfo | None:
+    """Parse and (by default) remove the ``--write-info-json`` sidecar for a download."""
+    path = info_json_path(media)
+    if not path.is_file():
+        return None
+    try:
+        item = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        info = _video_info_from_dict(item) if isinstance(item, dict) else None
+    except (OSError, json.JSONDecodeError):
+        info = None
+    if delete:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return info
+
+
+def fetch_video_info(video_id: str) -> VideoInfo | None:
+    """Exact upload date + description for one video (flat catalog lists omit both)."""
     vid = (video_id or "").strip()
     if not vid:
         return None
-    url = f"https://www.youtube.com/watch?v={vid}"
     args = [
         "--skip-download",
         "--no-playlist",
         "--dump-json",
-        url,
+        f"https://www.youtube.com/watch?v={vid}",
     ]
     try:
         result = _run(args, timeout=90)
@@ -1332,13 +1375,12 @@ def fetch_video_description(video_id: str) -> str | None:
         item = json.loads(line[0])
     except json.JSONDecodeError:
         return None
-    desc = item.get("description")
-    if not desc:
-        return None
-    text = str(desc).strip()
-    if len(text) > 8000:
-        text = text[:7999].rstrip() + "…"
-    return text or None
+    return _video_info_from_dict(item) if isinstance(item, dict) else None
+
+
+def fetch_video_description(video_id: str) -> str | None:
+    info = fetch_video_info(video_id)
+    return info.description if info else None
 
 
 def download_image(url: str, dest: Path) -> Path | None:
@@ -1440,9 +1482,6 @@ def fetch_channel_artwork(
     fanart_path = None
     if banner_url:
         fanart_path = download_image(str(banner_url), fanart)
-    if not fanart_path and poster_path and poster_path.exists() and not fanart.exists():
-        shutil.copy2(poster_path, fanart)
-        fanart_path = fanart
 
     return poster_path, fanart_path
 
@@ -1507,10 +1546,22 @@ def download_video(
     format_selector: str,
     progress_cb: Callable[[float], None] | None = None,
     extract_audio: bool = False,
-    audio_quality: str = "0",
+    audio_format: str = "m4a",
     sponsorblock_categories: str | None = None,
     job_id: int | None = None,
+    video_codec: str | None = None,
+    container: str | None = None,
+    embed_metadata: bool = True,
+    embed_chapters: bool = True,
+    write_thumbnail: bool = False,
+    write_subtitles: bool = False,
+    subtitle_langs: str = "en.*",
+    auto_subtitles: bool = False,
+    sponsorblock_mark_categories: str | None = None,
 ) -> Path | None:
+    """Download one video. Writes ``<name>.info.json`` beside the media (see read_info_json)."""
+    from . import quality as quality_svc
+
     library_root.mkdir(parents=True, exist_ok=True)
     # Keep template separators as yt-dlp expects (/); don't let Path flip them on Windows
     outtmpl = str(library_root).rstrip("\\/") + "/" + output_template.lstrip("/\\")
@@ -1525,7 +1576,15 @@ def download_video(
             "ffmpeg is required to cut SponsorBlock segments. "
             "Install tools/ffmpeg or disable SponsorBlock remove in Settings."
         )
+    sb_mark = None if sb_cats else _normalize_sponsorblock_categories(sponsorblock_mark_categories)
+    merge_container = quality_svc.resolve_container(container, video_codec)
+    codec_sort: str | None = None
+    if not extract_audio:
+        codec_sort = quality_svc.video_codec_sort(video_codec)
+        if merge_container == "mp4" and codec_sort and "acodec" not in codec_sort:
+            codec_sort += ",acodec:m4a"
     fmt, needs_merge = _resolve_format(format_selector)
+    have_ffmpeg = _ffmpeg_available()
 
     def _build_args(*, player_clients: str | None = None, include_cookies: bool = True) -> list[str]:
         args = [
@@ -1549,18 +1608,43 @@ def download_video(
             "after_move:filepath",
             "--print",
             "filepath",
+            "--write-info-json",
         ]
         if player_clients:
             args.extend(["--extractor-args", f"youtube:player_client={player_clients}"])
         if sys.platform.startswith("win"):
             args[0:0] = ["--windows-filenames"]
         if extract_audio:
-            aq = (audio_quality or "0").strip() or "0"
-            args.extend(["-x", "--audio-format", "m4a", "--audio-quality", aq])
-        elif needs_merge:
-            args.extend(["--merge-output-format", "mkv"])
+            afmt = audio_format if audio_format in {"flac", "m4a"} else "m4a"
+            # AAC→m4a is a stream copy; anything else is decoded once (FLAC) or, for a
+            # non-AAC fallback in m4a mode, encoded at the best VBR setting.
+            args.extend(["-x", "--audio-format", afmt, "--audio-quality", "0"])
+            # Cover art for Plex Music
+            args.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"])
+        else:
+            if codec_sort:
+                args.extend(["-S", codec_sort])
+            if needs_merge:
+                args.extend(["--merge-output-format", merge_container])
+            if embed_metadata and have_ffmpeg:
+                args.append("--embed-metadata")
+            if embed_chapters and have_ffmpeg:
+                args.append("--embed-chapters")
+            if write_thumbnail:
+                args.append("--write-thumbnail")
+                if have_ffmpeg:
+                    args.extend(["--convert-thumbnails", "jpg"])
+            if write_subtitles:
+                langs = (subtitle_langs or "en.*").strip() or "en.*"
+                args.extend(["--write-subs", "--sub-langs", langs])
+                if auto_subtitles:
+                    args.append("--write-auto-subs")
+                if have_ffmpeg:
+                    args.extend(["--convert-subs", "srt"])
         if sb_cats:
             args.extend(["--sponsorblock-remove", sb_cats])
+        elif sb_mark and have_ffmpeg:
+            args.extend(["--sponsorblock-mark", sb_mark])
         args.append(video_url)
         return args
 
@@ -1603,7 +1687,7 @@ def download_video(
                         pass
                 if line and not line.startswith("[") and Path(line).suffix and ("/" in line or "\\" in line):
                     candidate = Path(line.strip())
-                    if candidate.suffix.lower() in {".mkv", ".mp4", ".webm", ".m4a", ".mp3", ".opus"}:
+                    if candidate.suffix.lower() in {".mkv", ".mp4", ".webm", ".m4a", ".mp3", ".opus", ".flac"}:
                         file_path = candidate
 
             code = proc.wait()

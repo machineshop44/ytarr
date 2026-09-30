@@ -74,12 +74,39 @@ def ensure_source_season(db: Session, source: MonitoredSource) -> int:
     return current
 
 
+def _is_playlist(source: MonitoredSource) -> bool:
+    return (source.source_type or "").lower() == "playlist"
+
+
+def _episode_order_key(source: MonitoredSource):
+    """Uploads: oldest first. Catalog rows are inserted newest-first, so for equal
+    (approximate) dates the higher row id is the older upload. Playlists keep the
+    playlist position captured at insert."""
+    if _is_playlist(source):
+        return lambda v: (
+            int(v.episode_number or 0) <= 0,
+            int(v.episode_number or 0),
+            v.id,
+        )
+    return lambda v: (
+        v.published_at is None,
+        v.published_at or datetime.max,
+        -int(v.id or 0),
+    )
+
+
 def refresh_episode_numbers(
     db: Session,
     source: MonitoredSource,
     entries: list | None = None,
 ) -> None:
-    """Set episode_number from playlist_index or uploads chronology (oldest = E01)."""
+    """Assign-once episode numbers.
+
+    Existing unique numbers never change (Plex watch state and filenames stay put).
+    Unnumbered rows and duplicate numbers get max+1 in episode order: oldest-first
+    for channel Uploads, playlist order for playlists. Use ``plan_renumber`` for a
+    deliberate full renumber.
+    """
     if (source.media_type or "video").strip().lower() == "audio":
         return
 
@@ -87,42 +114,93 @@ def refresh_episode_numbers(
     if not videos:
         return
 
-    by_id = {e.video_id: e for e in entries} if entries else {}
-
-    if entries and any(getattr(e, "playlist_index", None) for e in entries):
+    if entries:
+        by_id = {e.video_id: e for e in entries}
         for v in videos:
             e = by_id.get(v.video_id)
-            if not e:
-                continue
-            pi = getattr(e, "playlist_index", None)
-            if pi is not None:
-                try:
-                    v.episode_number = int(pi)
-                except (TypeError, ValueError):
-                    pass
-            desc = getattr(e, "description", None)
+            desc = getattr(e, "description", None) if e else None
             if desc and not (v.description or "").strip():
                 v.description = str(desc).strip()
-            db.add(v)
-        return
+                db.add(v)
 
-    # Already numbered (playlist batches) — don't overwrite with date order
-    if any(getattr(v, "episode_number", None) for v in videos):
+    used: set[int] = set()
+    needs: list[Video] = []
+    # Downloaded rows keep their number when an old bug left duplicates
+    for v in sorted(
+        (v for v in videos if int(v.episode_number or 0) > 0),
+        key=lambda v: (v.status != VideoStatus.DOWNLOADED.value, v.id),
+    ):
+        n = int(v.episode_number)
+        if n in used:
+            needs.append(v)
+        else:
+            used.add(n)
+    needs.extend(v for v in videos if int(v.episode_number or 0) <= 0)
+    if not needs:
         return
+    needs.sort(key=_episode_order_key(source))
+    nxt = max(used, default=0) + 1
+    for v in needs:
+        v.episode_number = nxt
+        nxt += 1
+        db.add(v)
 
-    # Channel Uploads / undated: oldest first → E01
-    ordered = sorted(
-        videos,
-        key=lambda v: (
-            v.published_at is None,
-            v.published_at or datetime.min,
-            v.id,
-        ),
+
+def plan_renumber(db: Session, source: MonitoredSource) -> list[tuple[Video, int | None, int]]:
+    """Full renumber in episode order (oldest-first Uploads). Returns (video, old, new)."""
+    if (source.media_type or "video").strip().lower() == "audio":
+        return []
+    videos = db.query(Video).filter(Video.source_id == source.id).all()
+    ordered = sorted(videos, key=_episode_order_key(source))
+    return [
+        (v, int(v.episode_number) if v.episode_number else None, i)
+        for i, v in enumerate(ordered, start=1)
+    ]
+
+
+def refresh_exact_dates(db: Session, source: MonitoredSource, *, limit: int = 500) -> int:
+    """Replace approximate catalog dates ("3 months ago") with real upload dates for
+    downloaded episodes. One yt-dlp call per video, so capped and downloaded-only."""
+    videos = (
+        db.query(Video)
+        .filter(
+            Video.source_id == source.id,
+            Video.status == VideoStatus.DOWNLOADED.value,
+            Video.published_exact.is_(False),
+        )
+        .limit(max(1, limit))
+        .all()
     )
-    for i, v in enumerate(ordered, start=1):
-        if v.episode_number != i:
-            v.episode_number = i
-            db.add(v)
+    fixed = 0
+    for video in videos:
+        info = ytdlp.fetch_video_info(video.video_id)
+        if not info:
+            continue
+        if info.upload_date:
+            video.published_at = info.upload_date
+            video.published_exact = True
+            fixed += 1
+        if info.description and not (video.description or "").strip():
+            video.description = info.description
+        db.add(video)
+        db.commit()
+    return fixed
+
+
+def apply_renumber(db: Session, source: MonitoredSource) -> dict:
+    """Renumber every episode, then rename files on disk to match."""
+    from . import rename
+
+    plan = plan_renumber(db, source)
+    changed = 0
+    for video, old, new in plan:
+        if old != new:
+            video.episode_number = new
+            db.add(video)
+            changed += 1
+    db.commit()
+    result = rename.apply_renames(db, source_id=source.id)
+    return {"renumbered": changed, **result}
 
 
 def ensure_artwork(
@@ -131,23 +209,28 @@ def ensure_artwork(
     *,
     force: bool = True,
 ) -> MonitoredSource:
-    folder = _library_root_for(source) / show_disk_folder(db, source)
-    # Nested playlists — don't clobber channel poster.jpg
-    if source.parent_source_id and (source.source_type or "").lower() == "playlist":
-        parent = db.get(MonitoredSource, source.parent_source_id)
-        if parent and parent.poster_path and Path(parent.poster_path).is_file() and not force:
-            source.poster_path = parent.poster_path
-            source.fanart_path = parent.fanart_path or parent.poster_path
-            db.add(source)
-            db.commit()
-            db.refresh(source)
+    from . import images
+
+    show_folder = _library_root_for(source) / show_disk_folder(db, source)
+    folder = show_folder
+    season_poster: Path | None = None
+    # Nested playlists — season poster beside the show poster (Plex Local Media Assets
+    # reads ShowFolder/seasonNN-poster.jpg); never clobber the channel poster.jpg
+    if is_nested_playlist(source):
+        season = int(getattr(source, "season_number", None) or 2)
+        season_poster = show_folder / f"season{season:02d}-poster.jpg"
+        _migrate_playlist_art(show_folder, source, season_poster)
+        if not force and ytdlp.image_file_ok(season_poster):
+            if source.poster_path != str(season_poster):
+                source.poster_path = str(season_poster)
+                db.add(source)
+                db.commit()
+                db.refresh(source)
             return source
-        folder = folder / "_playlist_art" / ytdlp._safe_folder_name(
-            source.yt_id or f"playlist-{source.id}"
-        )
+        folder = show_folder / f".ytarr-art-{source.id}"
 
     existing_poster = Path(source.poster_path) if source.poster_path else folder / "poster.jpg"
-    if not force and ytdlp.image_file_ok(existing_poster):
+    if season_poster is None and not force and ytdlp.image_file_ok(existing_poster):
         if not source.poster_path:
             source.poster_path = str(existing_poster)
             db.add(source)
@@ -207,23 +290,71 @@ def ensure_artwork(
             source.poster_path = None
             poster = None
 
-    if fanart:
-        source.fanart_path = str(fanart)
-    elif poster and poster.is_file():
-        fanart_file = folder / "fanart.jpg"
-        if not fanart_file.exists():
-            try:
-                import shutil
+    # Plex Music artist art is square; TV show/season posters are 2:3
+    if poster and poster.is_file() and (source.media_type or "video") != "audio":
+        images.make_portrait_poster(poster)
 
-                shutil.copy2(poster, fanart_file)
-                source.fanart_path = str(fanart_file)
+    if season_poster is not None:
+        import shutil
+
+        if poster and poster.is_file():
+            try:
+                if poster.parent == folder:
+                    shutil.move(str(poster), str(season_poster))
+                else:
+                    shutil.copy2(poster, season_poster)
+                source.poster_path = str(season_poster)
             except OSError:
-                pass
+                source.poster_path = None
+        # Playlist banners are the channel's — the show folder owns fanart
+        source.fanart_path = None
+        shutil.rmtree(folder, ignore_errors=True)
+    elif fanart:
+        source.fanart_path = str(fanart)
 
     db.add(source)
     db.commit()
     db.refresh(source)
+    try:
+        from . import plex
+
+        plex.refresh_show_metadata(show_folder, media_type=source.media_type or "video")
+    except Exception:
+        pass
     return source
+
+
+def is_nested_playlist(source: MonitoredSource) -> bool:
+    return bool(source.parent_source_id) and _is_playlist(source)
+
+
+def _migrate_playlist_art(show_folder: Path, source: MonitoredSource, season_poster: Path) -> None:
+    """Move pre-0.1.6.32 ``_playlist_art/<id>/poster.jpg`` to ``seasonNN-poster.jpg``."""
+    import shutil
+
+    art_root = show_folder / "_playlist_art"
+    if not art_root.is_dir():
+        return
+    names = {
+        ytdlp._safe_folder_name(source.yt_id or f"playlist-{source.id}"),
+        ytdlp._safe_folder_name(source.folder_name or source.title or "playlist"),
+    }
+    for name in names:
+        old = art_root / name
+        if not old.is_dir():
+            continue
+        old_poster = old / "poster.jpg"
+        if not season_poster.exists() and ytdlp.image_file_ok(old_poster):
+            try:
+                shutil.move(str(old_poster), str(season_poster))
+            except OSError:
+                pass
+        shutil.rmtree(old, ignore_errors=True)
+    try:
+        if not any(art_root.iterdir()):
+            art_root.rmdir()
+    except OSError:
+        pass
 
 
 def cancel_jobs_for_video(db: Session, video: Video, *, reason: str = "Ignored") -> int:
@@ -488,16 +619,11 @@ def add_source(
         poster = folder / "poster.jpg"
         saved = ytdlp.download_image(info.thumbnail_url, poster)
         if saved:
-            source.poster_path = str(saved)
-            fanart = folder / "fanart.jpg"
-            if not fanart.exists():
-                try:
-                    import shutil
+            if (media_type or "video") != "audio":
+                from . import images
 
-                    shutil.copy2(saved, fanart)
-                    source.fanart_path = str(fanart)
-                except OSError:
-                    pass
+                images.make_portrait_poster(saved)
+            source.poster_path = str(saved)
             db.add(source)
             db.commit()
 
@@ -584,9 +710,11 @@ def _ingest_new_entries(
             continue
         file_path: str | None = None
         twin = twins.get(entry.video_id)
+        twin_copy_path: Path | None = None
         if twin and twin.file_path and Path(twin.file_path).exists():
+            # Copy — never share paths across sources (delete-files must not orphan twins)
             status = VideoStatus.DOWNLOADED.value
-            file_path = twin.file_path
+            twin_copy_path = Path(twin.file_path)
             adopted += 1
         elif wanted_ids is not None:
             status = (
@@ -608,17 +736,42 @@ def _ingest_new_entries(
             duration=entry.duration,
             thumbnail_url=entry.thumbnail_url,
             description=getattr(entry, "description", None),
-            episode_number=getattr(entry, "playlist_index", None),
+            # Playlists keep playlist position; Uploads are numbered oldest-first later
+            episode_number=(
+                getattr(entry, "playlist_index", None) if _is_playlist(source) else None
+            ),
             file_path=file_path,
             status=status,
         )
         db.add(video)
+        db.flush()
+        if twin_copy_path is not None:
+            try:
+                from . import rename
+
+                tmp = rename.clone_for_twin(twin_copy_path, entry.video_id)
+                dest = rename.organize_downloaded_file(db, video, source, tmp)
+                if dest.exists() and tmp.exists() and dest.resolve() != tmp.resolve():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                video.file_path = str(dest)
+                video.status = VideoStatus.DOWNLOADED.value
+            except Exception:
+                # Do not share the twin path — leave as wanted so a real download can copy later
+                video.file_path = None
+                video.status = VideoStatus.WANTED.value
+                video.error = "Twin copy failed — queued for download"
+                adopted -= 1
+                created_wanted += 1
+            db.add(video)
         existing_on_source.add(entry.video_id)
-        if status == VideoStatus.WANTED.value:
+        if status == VideoStatus.WANTED.value and twin_copy_path is None:
             created_wanted += 1
         elif status == VideoStatus.IGNORED.value:
             created_ignored += 1
-        elif status != VideoStatus.DOWNLOADED.value:
+        elif status != VideoStatus.DOWNLOADED.value and twin_copy_path is None:
             created_seen += 1
     return created_wanted, created_seen, created_ignored, adopted
 
@@ -638,10 +791,9 @@ def check_source(
     # Uploads unchecked). Discovery stays separate from monitoring: videos are stored
     # as SEEN (or IGNORED when wanted_ids is set) and the periodic monitor loop still
     # skips mode "none", so nothing is auto-queued.
-    # Bounded poll for mode=new after initial sync — full dump only on first sync / all / none.
-    list_limit: int | None = None
-    if not is_initial and effective_mode == "new":
-        list_limit = 40
+    # Mode=new after init: walk newest→older until we hit a streak of known ids
+    # (watermark), instead of a hard last-40 window that can miss burst uploads.
+    use_watermark = not is_initial and effective_mode == "new"
     ensure_source_season(db, source)
     created_wanted = created_seen = created_ignored = adopted = 0
     existing_on_source = {
@@ -669,8 +821,33 @@ def check_source(
         created_ignored += i
         adopted += a
 
-    if list_limit is not None:
-        _apply(ytdlp.list_entries(source.url, limit=list_limit))
+    if use_watermark:
+        start = 1
+        known_streak = 0
+        max_scan = 500
+        scanned = 0
+        while scanned < max_scan:
+            end = start + _CATALOG_BATCH - 1
+            batch = ytdlp.list_entries(
+                source.url,
+                playlist_start=start,
+                playlist_end=end,
+            )
+            if not batch:
+                break
+            before = set(existing_on_source)
+            _apply(batch)
+            db.commit()
+            scanned += len(batch)
+            # Count trailing known ids in this newest-first batch
+            for entry in batch:
+                if entry.video_id in before:
+                    known_streak += 1
+                else:
+                    known_streak = 0
+            if known_streak >= 15 or len(batch) < _CATALOG_BATCH:
+                break
+            start += _CATALOG_BATCH
         refresh_episode_numbers(db, source, last_batch)
     else:
         start = 1
@@ -790,11 +967,19 @@ def delete_source_files(source: MonitoredSource, db: Session | None = None) -> d
         season = max(1, min(season, 999))
         for root in roots:
             targets.append(root / show / f"Season {season:02d}")
-            # Playlist art lives beside seasons, not inside them
-            art = root / show / "_playlist_art" / rename._safe_name(
-                source.folder_name or source.title or "playlist"
-            )
-            targets.append(art)
+            # Legacy playlist art dirs (named by yt_id by ensure_artwork, title by older builds)
+            for name in {
+                ytdlp._safe_folder_name(source.yt_id or f"playlist-{source.id}"),
+                rename._safe_name(source.folder_name or source.title or "playlist"),
+            }:
+                targets.append(root / show / "_playlist_art" / name)
+            season_art = root / show / f"season{season:02d}-poster.jpg"
+            if season_art.is_file():
+                try:
+                    season_art.unlink()
+                    removed.append(str(season_art))
+                except OSError as exc:
+                    errors.append(f"{season_art}: {exc}")
     else:
         show = show_disk_folder(sess, source) if sess else (
             (source.folder_name or source.title or "Unknown").strip() or "Unknown"
@@ -840,6 +1025,18 @@ def delete_source_files(source: MonitoredSource, db: Session | None = None) -> d
             continue
         if _already_gone(path):
             continue
+        # Never delete a file still referenced by another source (shared twin path)
+        if db is not None:
+            others = (
+                db.query(Video)
+                .filter(
+                    Video.file_path == video.file_path,
+                    Video.id != video.id,
+                )
+                .count()
+            )
+            if others:
+                continue
         try:
             path.unlink()
             removed.append(str(path))
@@ -1033,7 +1230,8 @@ def link_orphan_playlists(
                 or any(pl_id.startswith(hid) or hid.startswith(pl_id) for hid in hit_ids)
             )
             title_match = bool(title_key) and title_key in hit_titles
-            if id_match or title_match:
+            # Require playlist id match — title-only nesting mis-parents ambiguous names
+            if id_match:
                 pl.parent_source_id = ch.id
                 if pl_id and (not pl.yt_id or str(pl.yt_id).startswith("UC")):
                     lid = _playlist_list_id(pl.url or "") or (pl_id if not pl_id.startswith("UC") else None)
@@ -1041,6 +1239,8 @@ def link_orphan_playlists(
                         pl.yt_id = lid
                 db.add(pl)
                 linked += 1
+            elif title_match:
+                continue
     if linked:
         db.commit()
     return linked

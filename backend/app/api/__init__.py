@@ -37,8 +37,12 @@ from ..schemas import (
     PlexProbeIn,
     RenameApplyIn,
     RenameApplyOut,
+    NamingPreviewOut,
     RenameItemOut,
     RenamePreviewOut,
+    RenumberItemOut,
+    RenumberPreviewOut,
+    WatchRulesOut,
     SearchHitOut,
     SearchResponse,
     SettingsOut,
@@ -114,13 +118,17 @@ def _source_out(
         parent_source_id=getattr(source, "parent_source_id", None),
         tags=getattr(source, "tags", "") or "",
         season_number=int(getattr(source, "season_number", None) or 1),
+        naming_mode=source.naming_mode or "episode",
+        video_codec=source.video_codec or "",
+        container=source.container or "",
+        subtitles=source.subtitles or "",
+        delete_watched_days=int(source.delete_watched_days or 0),
+        keep_last=int(source.keep_last or 0),
         last_checked=source.last_checked,
         initialized=source.initialized,
         created_at=source.created_at,
         video_count=sum(counts.values()),
-        wanted_count=counts.get(VideoStatus.WANTED.value, 0)
-        + counts.get(VideoStatus.QUEUED.value, 0)
-        + counts.get(VideoStatus.DOWNLOADING.value, 0),
+        wanted_count=counts.get(VideoStatus.WANTED.value, 0),
         downloaded_count=counts.get(VideoStatus.DOWNLOADED.value, 0),
         nested_playlist_count=int(nested),
     )
@@ -131,6 +139,25 @@ def health() -> HealthOut:
     cfg = get_config()
     ok, version, err = ytdlp.get_version()
     bind = get_listen_bind()
+    # Public health stays minimal — no auth posture / filesystem paths for scanners
+    status = "ok" if ok else "degraded"
+    return HealthOut(
+        status=status,
+        ytdlp_ok=ok,
+        ytdlp_version=version,
+        ytdlp_error=err,
+        library_root="",
+        library_exists=False,
+        config_path="",
+        configured_host="",
+        listen_host=bind[0] if bind else None,
+        listen_port=bind[1] if bind else None,
+        restart_required=False,
+        warnings=[],
+    )
+
+
+def _auth_health_warnings(cfg) -> list[str]:
     warnings: list[str] = []
     cookies_file = (getattr(cfg, "ytdlp_cookies_path", "") or "").strip()
     browser = (getattr(cfg, "ytdlp_cookies_from_browser", "") or "").strip().lower()
@@ -160,23 +187,7 @@ def health() -> HealthOut:
             "Forms login still uses the default home-stack password while bound on the LAN. "
             "Change it under Settings → General if this instance is reachable outside your house."
         )
-    status = "ok" if ok and not warnings else ("degraded" if not ok else "ok")
-    if warnings and ok:
-        status = "warning"
-    return HealthOut(
-        status=status,
-        ytdlp_ok=ok,
-        ytdlp_version=version,
-        ytdlp_error=err,
-        library_root=cfg.library_root,
-        library_exists=Path(cfg.library_root).exists(),
-        config_path=str(config_file_path()),
-        configured_host=(cfg.host or "").strip(),
-        listen_host=bind[0] if bind else None,
-        listen_port=bind[1] if bind else None,
-        restart_required=restart_required_for_bind(cfg),
-        warnings=warnings,
-    )
+    return warnings
 
 
 @router.get("/dashboard", response_model=DashboardOut)
@@ -264,6 +275,32 @@ def system_status() -> SystemStatusOut:
         version=app_version(),
         authentication=method,
         api_auth_required=bool(getattr(cfg, "api_auth_required", True)),
+    )
+
+
+@router.get("/system/health", response_model=HealthOut)
+def system_health() -> HealthOut:
+    """Authenticated health with library paths, bind, and security warnings."""
+    cfg = get_config()
+    ok, version, err = ytdlp.get_version()
+    bind = get_listen_bind()
+    warnings = _auth_health_warnings(cfg)
+    status = "ok" if ok and not warnings else ("degraded" if not ok else "ok")
+    if warnings and ok:
+        status = "warning"
+    return HealthOut(
+        status=status,
+        ytdlp_ok=ok,
+        ytdlp_version=version,
+        ytdlp_error=err,
+        library_root=cfg.library_root,
+        library_exists=Path(cfg.library_root).exists(),
+        config_path=str(config_file_path()),
+        configured_host=(cfg.host or "").strip(),
+        listen_host=bind[0] if bind else None,
+        listen_port=bind[1] if bind else None,
+        restart_required=restart_required_for_bind(cfg),
+        warnings=warnings,
     )
 
 
@@ -401,11 +438,12 @@ def discover_similar(
 
 
 @router.get("/search/playlists", response_model=SearchResponse)
-def list_channel_playlists(url: str, limit: int = 50) -> SearchResponse:
+def list_channel_playlists(url: str, limit: int = 100) -> SearchResponse:
     """Browse a channel's playlists (Lidarr-style album picker)."""
     channel_url = (url or "").strip()
     if len(channel_url) < 8:
         raise HTTPException(status_code=400, detail="Channel URL required")
+    limit = max(1, min(int(limit), 200))
     try:
         hits = ytdlp.list_channel_playlists(channel_url, limit=limit)
     except ytdlp.YtDlpError as exc:
@@ -423,7 +461,7 @@ def list_url_entries(url: str, limit: int = 100) -> PlaylistEntriesResponse:
     target = (url or "").strip()
     if len(target) < 8:
         raise HTTPException(status_code=400, detail="URL required")
-    limit = max(1, min(int(limit), 200))
+    limit = max(1, min(int(limit), 2000))
     try:
         entries = ytdlp.list_entries(target, limit=limit)
     except ytdlp.YtDlpError as exc:
@@ -512,13 +550,30 @@ def backfill_source(
     source = db.get(MonitoredSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="Source not found")
-    try:
-        return {
-            "ok": True,
-            **monitor.backfill_source(db, source, include_ignored=include_ignored),
-        }
-    except ytdlp.YtDlpError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    sid = source.id
+    include = bool(include_ignored)
+
+    def _run() -> None:
+        from ..db import SessionLocal
+
+        sdb = SessionLocal()
+        try:
+            src = sdb.get(MonitoredSource, sid)
+            if not src:
+                return
+            monitor.backfill_source(sdb, src, include_ignored=include)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from ..services import applog
+
+                applog.log_error(f"Backfill source {sid} failed: {exc}", source="monitor")
+            except Exception:
+                pass
+        finally:
+            sdb.close()
+
+    threading.Thread(target=_run, name=f"ytarr-backfill-{sid}", daemon=True).start()
+    return {"ok": True, "source_id": sid, "async": True, "started": True}
 
 
 @router.get("/sources/{source_id}", response_model=SourceOut)
@@ -558,9 +613,39 @@ def patch_source(
         if (parent.source_type or "").lower() != "channel":
             raise HTTPException(status_code=400, detail="parent_source_id must be a channel")
         source.parent_source_id = int(body.parent_source_id)
+    old_naming = source.naming_mode or "episode"
+    for field in ("naming_mode", "video_codec", "container", "subtitles"):
+        value = getattr(body, field)
+        if value is not None:
+            setattr(source, field, value)
+    if body.delete_watched_days is not None:
+        source.delete_watched_days = body.delete_watched_days
+    if body.keep_last is not None:
+        source.keep_last = body.keep_last
     db.add(source)
     db.commit()
     db.refresh(source)
+    if (source.naming_mode or "episode") != old_naming:
+        # Filenames follow the naming mode — rename this series on disk (background)
+        from ..db import SessionLocal
+
+        sid = source.id
+
+        date_mode = source.naming_mode == "date"
+
+        def _rename_bg() -> None:
+            s = SessionLocal()
+            try:
+                row = s.get(MonitoredSource, sid)
+                if date_mode and row is not None:
+                    monitor.refresh_exact_dates(s, row)
+                _notify_renamed_folders(rename.apply_renames(s, source_id=sid))
+            except Exception:
+                s.rollback()
+            finally:
+                s.close()
+
+        threading.Thread(target=_rename_bg, name=f"ytarr-rename-{sid}", daemon=True).start()
     # Quality upgrade: re-queue downloaded episodes when quality preset changes.
     # Keep the existing file until a new download succeeds (organize replaces it).
     new_quality = (source.quality or "").strip().lower()
@@ -590,31 +675,44 @@ def delete_source(
     source = db.get(MonitoredSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="Source not found")
+    media = getattr(source, "media_type", "video") or "video"
+    root = Path(get_config().music_library_root if media == "audio" else get_config().library_root)
+    show_dir = root / monitor.show_disk_folder(db, source)
     result = monitor.delete_source_tree(db, source, delete_files=delete_files)
     if delete_files:
         try:
             from ..services import plex
 
-            media = getattr(source, "media_type", "video") or "video"
-            plex.notify_library_changed(media_type=media)
+            # Show folder survives a nested-playlist delete; otherwise scan the root
+            target = show_dir if show_dir.exists() else root
+            plex.notify_library_changed(host_file_path=target, media_type=media, removed=True)
         except Exception:
             pass
     return {"ok": True, "delete_files": delete_files, **result}
 
 
 @router.post("/sources/check-all")
-def check_all_sources(db: Session = Depends(get_db)) -> dict:
-    """Sonarr-style Update All / RSS Sync — refresh every enabled source."""
-    try:
-        results = monitor.check_all_enabled(db)
-        downloader.enqueue_wanted(db)
-        return {
-            "ok": True,
-            "checked": len(results),
-            "results": results,
-        }
-    except ytdlp.YtDlpError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+def check_all_sources() -> dict:
+    """Sonarr-style Update All / RSS Sync — refresh every enabled source (async)."""
+    from ..db import SessionLocal
+
+    def _run() -> None:
+        db = SessionLocal()
+        try:
+            monitor.check_all_enabled(db)
+            downloader.enqueue_wanted(db)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from ..services import applog
+
+                applog.log_error(f"Update All failed: {exc}", source="monitor")
+            except Exception:
+                pass
+        finally:
+            db.close()
+
+    threading.Thread(target=_run, name="ytarr-check-all", daemon=True).start()
+    return {"ok": True, "started": True, "async": True}
 
 
 @router.post("/sources/{source_id}/check")
@@ -622,12 +720,30 @@ def check_now(source_id: int, db: Session = Depends(get_db)) -> dict:
     source = db.get(MonitoredSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="Source not found")
-    try:
-        result = monitor.check_source(db, source)
-        downloader.enqueue_wanted(db)
-        return {"ok": True, **result}
-    except ytdlp.YtDlpError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    sid = source.id
+
+    def _run() -> None:
+        sdb = SessionLocal()
+        try:
+            src = sdb.get(MonitoredSource, sid)
+            if not src:
+                return
+            monitor.check_source(sdb, src)
+            downloader.enqueue_wanted(sdb)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from ..services import applog
+
+                applog.log_error(f"Refresh source {sid} failed: {exc}", source="monitor")
+            except Exception:
+                pass
+        finally:
+            sdb.close()
+
+    from ..db import SessionLocal
+
+    threading.Thread(target=_run, name=f"ytarr-check-{sid}", daemon=True).start()
+    return {"ok": True, "source_id": sid, "async": True, "started": True}
 
 
 @router.post("/sources/{source_id}/refresh-artwork", response_model=SourceOut)
@@ -664,11 +780,18 @@ def source_poster(source_id: int, db: Session = Depends(get_db)):
     source = db.get(MonitoredSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="Poster not found")
+    root = monitor._library_root_for(source).resolve()
     candidates: list[Path] = []
     if source.poster_path:
         candidates.append(Path(source.poster_path))
-    candidates.append(monitor._library_root_for(source) / source.folder_name / "poster.jpg")
+    candidates.append(root / source.folder_name / "poster.jpg")
     for path in candidates:
+        try:
+            resolved = path.resolve()
+            if not str(resolved).lower().startswith(str(root).lower()):
+                continue
+        except OSError:
+            continue
         if path.is_file():
             return FileResponse(path)
     raise HTTPException(status_code=404, detail="Poster not found")
@@ -677,13 +800,22 @@ def source_poster(source_id: int, db: Session = Depends(get_db)):
 @router.get("/sources/{source_id}/fanart")
 def source_fanart(source_id: int, db: Session = Depends(get_db)):
     source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Fanart not found")
+    root = monitor._library_root_for(source).resolve()
     path = None
-    if source and source.fanart_path and Path(source.fanart_path).exists():
+    if source.fanart_path and Path(source.fanart_path).exists():
         path = source.fanart_path
-    elif source and source.poster_path and Path(source.poster_path).exists():
+    elif source.poster_path and Path(source.poster_path).exists():
         path = source.poster_path
     if not path:
         raise HTTPException(status_code=404, detail="Fanart not found")
+    try:
+        resolved = Path(path).resolve()
+        if not str(resolved).lower().startswith(str(root).lower()):
+            raise HTTPException(status_code=404, detail="Fanart not found")
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="Fanart not found") from exc
     return FileResponse(path)
 
 
@@ -694,7 +826,7 @@ def list_videos(
     limit: int = 2000,
     db: Session = Depends(get_db),
 ) -> list[VideoOut]:
-    # limit=0 means no cap (selection / admin); otherwise clamp
+    # Always clamp — never allow uncapped dumps (limit=0 used to mean unlimited)
     q = db.query(Video).options(joinedload(Video.source))
     if status == "cutoff":
         # Quality-upgrade requeues (Sonarr Cutoff Unmet analogue)
@@ -713,8 +845,7 @@ def list_videos(
     if source_id:
         q = q.filter(Video.source_id == source_id)
     q = q.order_by(Video.published_at.desc(), Video.id.desc())
-    if limit and limit > 0:
-        q = q.limit(min(limit, 20000))
+    q = q.limit(max(1, min(int(limit or 2000), 5000)))
     rows = q.all()
     out: list[VideoOut] = []
     for v in rows:
@@ -903,8 +1034,8 @@ def cancel_queue_job(job_id: int, db: Session = Depends(get_db)) -> DownloadJobO
     job.error = "Cancelled"
     db.add(job)
     if video:
-        video.status = VideoStatus.IGNORED.value
-        video.error = job.error
+        video.status = VideoStatus.WANTED.value
+        video.error = None
         db.add(video)
     db.commit()
     db.refresh(job)
@@ -944,15 +1075,131 @@ def rename_apply(body: RenameApplyIn, db: Session = Depends(get_db)) -> RenameAp
         source_id=body.source_id,
         video_ids=body.video_ids,
     )
-    if result.get("renamed"):
-        try:
-            from ..services import plex
+    _notify_renamed_folders(result)
+    return RenameApplyOut(**{k: result[k] for k in ("renamed", "skipped", "planned", "errors")})
 
-            plex.notify_library_changed(media_type="video")
-            plex.notify_library_changed(media_type="audio")
+
+def _notify_renamed_folders(result: dict) -> None:
+    """Path-scoped Plex scans for folders a rename touched (old + new locations)."""
+    if not result.get("renamed"):
+        return
+    try:
+        from ..services import plex
+
+        for folder, media in result.get("folders") or []:
+            plex.notify_library_changed(host_file_path=Path(folder), media_type=media, removed=True)
+    except Exception:
+        pass
+
+
+@router.get("/sources/{source_id}/renumber/preview", response_model=RenumberPreviewOut)
+def renumber_preview(source_id: int, db: Session = Depends(get_db)) -> RenumberPreviewOut:
+    source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found")
+    items = [
+        RenumberItemOut(
+            video_db_id=v.id,
+            youtube_id=v.video_id,
+            title=v.title,
+            published_at=v.published_at,
+            status=v.status,
+            old_episode=old,
+            new_episode=new,
+            downloaded=v.status == VideoStatus.DOWNLOADED.value,
+        )
+        for v, old, new in monitor.plan_renumber(db, source)
+    ]
+    changed = [i for i in items if i.old_episode != i.new_episode]
+    return RenumberPreviewOut(
+        source_id=source.id,
+        items=items,
+        changed_count=len(changed),
+        downloaded_changed_count=sum(1 for i in changed if i.downloaded),
+    )
+
+
+@router.post("/sources/{source_id}/renumber")
+def renumber_apply(source_id: int, db: Session = Depends(get_db)) -> dict:
+    source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found")
+    result = monitor.apply_renumber(db, source)
+    _notify_renamed_folders(result)
+    result.pop("folders", None)
+    return {"ok": True, **result}
+
+
+@router.post("/sources/{source_id}/refresh-dates")
+def refresh_dates(source_id: int, db: Session = Depends(get_db)) -> dict:
+    """Fetch exact upload dates for downloaded episodes (background)."""
+    from ..db import SessionLocal
+
+    if not db.get(MonitoredSource, source_id):
+        raise HTTPException(status_code=404, detail="Source not found")
+
+    def _run() -> None:
+        s = SessionLocal()
+        try:
+            row = s.get(MonitoredSource, source_id)
+            if row is not None:
+                monitor.refresh_exact_dates(s, row)
         except Exception:
-            pass
-    return RenameApplyOut(**result)
+            s.rollback()
+        finally:
+            s.close()
+
+    threading.Thread(target=_run, name=f"ytarr-dates-{source_id}", daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+@router.get("/watch-rules/preview", response_model=WatchRulesOut)
+def watch_rules_preview(source_id: int | None = None, db: Session = Depends(get_db)) -> WatchRulesOut:
+    from ..services import watch
+
+    return WatchRulesOut(**watch.apply(db, dry_run=True, source_id=source_id))
+
+
+@router.post("/watch-rules/apply", response_model=WatchRulesOut)
+def watch_rules_apply(source_id: int | None = None, db: Session = Depends(get_db)) -> WatchRulesOut:
+    from ..services import watch
+
+    return WatchRulesOut(**watch.apply(db, dry_run=False, source_id=source_id))
+
+
+@router.get("/naming/preview", response_model=NamingPreviewOut)
+def naming_preview(source_id: int | None = None, db: Session = Depends(get_db)) -> NamingPreviewOut:
+    """Final Plex filenames as ytarr will write them (for Settings / series pages)."""
+    cfg = get_config()
+    source = db.get(MonitoredSource, source_id) if source_id else None
+    show = rename.show_folder_name(source) if source else "Channel Name"
+    season = rename.season_number_for(source) if source else 1
+    ext = "mp4" if (cfg.video_container or "") == "mp4" or cfg.video_codec == "h264" else "mkv"
+    root = Path(cfg.library_root)
+    music_root = Path(cfg.music_library_root)
+    base = root / show / f"Season {season:02d}"
+    album = "Singles/" if cfg.music_album_folders else ""
+    return NamingPreviewOut(
+        example=str(base / f"{show} - S{season:02d}E07 - Episode Title [dQw4w9WgXcQ].{ext}"),
+        date_example=str(base / f"{show} - 2024-03-15 - Episode Title [dQw4w9WgXcQ].{ext}"),
+        music_example=str(music_root / f"Artist Name/{album}Track Title.m4a"),
+    )
+
+
+@router.get("/connect/plex/health")
+def plex_health() -> dict:
+    from ..services import plex
+
+    return {"warnings": plex.health_warnings()}
+
+
+@router.post("/connect/plex/sync")
+def plex_sync() -> dict:
+    """Push metadata to Plex + pull watch state now (background)."""
+    from ..services import plex_metadata
+
+    threading.Thread(target=plex_metadata.sync_section, name="ytarr-plex-sync", daemon=True).start()
+    return {"ok": True, "started": True}
 
 
 @router.get("/connect/plex/sections")
@@ -1115,7 +1362,6 @@ def calendar_events(
         db.query(Video)
         .options(joinedload(Video.source))
         .join(MonitoredSource)
-        .filter(MonitoredSource.enabled.is_(True))
         .filter(Video.published_at.isnot(None))
         .filter(Video.published_at >= start_dt)
         .filter(Video.published_at <= end_dt)
@@ -1191,9 +1437,11 @@ def import_apply(body: dict, db: Session = Depends(get_db)) -> dict:
     items = body.get("items") or []
     source_id = body.get("source_id")
     result = manual_import.import_files(db, items, source_id=source_id)
-    if result.get("imported"):
+    music_root = Path(get_config().music_library_root).resolve()
+    for folder in result.get("folders") or []:
         try:
-            plex.notify_library_changed(media_type="video")
+            media = "audio" if Path(folder).resolve().is_relative_to(music_root) else "video"
+            plex.notify_library_changed(host_file_path=Path(folder), media_type=media)
         except Exception:
             pass
     return result
