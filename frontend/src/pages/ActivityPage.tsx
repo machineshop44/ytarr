@@ -145,11 +145,11 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
               className="btn btn-ghost"
               type="button"
               disabled={busy}
-              title="Cancel everything queued and pause downloads"
+              title="Cancel everything queued and pause downloads (items stay on Wanted)"
               onClick={() => {
                 if (
                   !window.confirm(
-                    "Clear the entire download queue and pause downloads?\n\nQueued/downloading items return to Wanted (not Blocklist). Other Missing episodes are left alone.",
+                    "Clear the entire download queue and pause downloads?\n\nQueued/downloading items return to Wanted (not ignored). Use Clear & ignore all to remove them from Wanted too.",
                   )
                 ) {
                   return;
@@ -160,7 +160,7 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
                   .clearQueue()
                   .then((r) => {
                     setPaused(true);
-                    setMessage(`Cleared ${r.cancelled} item(s). Downloads paused.`);
+                    setMessage(`Cleared ${r.cancelled} item(s). Downloads paused — still on Wanted.`);
                     return load();
                   })
                   .catch((err) => setError(err instanceof Error ? err.message : String(err)))
@@ -168,6 +168,37 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
               }}
             >
               Clear queue
+            </button>
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={busy}
+              title="Cancel queue and Ignore every Wanted episode so they do not come back"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Clear the download queue AND Ignore all Wanted episodes?\n\n" +
+                      "They will not download again unless you Retry / re-monitor them. Downloads stay paused.",
+                  )
+                ) {
+                  return;
+                }
+                setBusy(true);
+                setMessage(null);
+                void api
+                  .clearQueue({ ignore: true })
+                  .then((r) => {
+                    setPaused(true);
+                    setMessage(
+                      `Cleared ${r.cancelled} job(s), ignored ${r.ignored ?? 0} Wanted episode(s). Downloads paused.`,
+                    );
+                    return load();
+                  })
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Clear &amp; ignore all
             </button>
             <button
               className="btn"

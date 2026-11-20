@@ -191,7 +191,7 @@ export default function App() {
           <BrandMark size={40} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">YouTube Arr · v0.1.6.33</div>
+            <div className="brand-sub">YouTube Arr · v0.1.6.34</div>
           </div>
         </div>
         <nav className="nav">

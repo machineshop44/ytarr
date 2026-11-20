@@ -455,8 +455,9 @@ export function ChannelDetailPage() {
     if (!source) return;
     if (
       !window.confirm(
-        `Queue missing (seen) downloads for ${source.title}?\n\n` +
-          `Previously ignored episodes stay ignored. This will not re-flood the queue with ignored items.`,
+        `Search monitored episodes for ${source.title}?\n\n` +
+          `Only episodes with the monitor bookmark checked (Wanted / Failed) are queued.\n` +
+          `Unchecked Seen episodes stay off the queue — use Series list → Download all if you really want the entire catalog.`,
       )
     ) {
       return;
@@ -464,14 +465,14 @@ export function ChannelDetailPage() {
     void runToolbar(
       "search",
       async () => {
-        await api.backfillSource(source.id);
+        await api.searchMonitoredSource(source.id);
         for (const hit of playlists) {
           const existing = findExistingPlaylist(allSources, hit);
-          if (existing?.enabled) await api.backfillSource(existing.id);
+          if (existing?.enabled) await api.searchMonitoredSource(existing.id);
         }
         await kickQueue();
       },
-      "Search queued — check Activity for progress.",
+      "Search monitored queued — check Activity for progress.",
     );
   };
 
@@ -960,11 +961,38 @@ export function ChannelDetailPage() {
           title={
             source.monitor_mode === "video"
               ? "One-shot videos have nothing left to search"
-              : "Queue missing downloads"
+              : "Queue only monitored (checked) missing episodes — not the whole catalog"
           }
         >
           Search Monitored
         </button>
+        {source.wanted_count > 0 && (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            disabled={busyKey === "ignore-wanted"}
+            title="Ignore every Wanted episode for this series and cancel their downloads"
+            onClick={() => {
+              if (
+                !window.confirm(
+                  `Ignore all ${source.wanted_count} Wanted episode(s) for ${source.title}?\n\n` +
+                    `They will not download again unless you Retry / check them again.`,
+                )
+              ) {
+                return;
+              }
+              void runToolbar(
+                "ignore-wanted",
+                async () => {
+                  await api.ignoreWanted(source.id);
+                },
+                `Ignored Wanted episodes for ${source.title}.`,
+              );
+            }}
+          >
+            Ignore Wanted ({source.wanted_count})
+          </button>
+        )}
         <button
           className="btn"
           type="button"

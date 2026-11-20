@@ -502,11 +502,22 @@ export const api = {
       "/api/sources/check-all",
       { method: "POST" },
     ),
+  searchMonitoredSource: (id: number) =>
+    request<Record<string, unknown>>(`/api/sources/${id}/search-monitored`, {
+      method: "POST",
+    }),
   backfillSource: (id: number, includeIgnored = false) => {
     const q = includeIgnored ? "?include_ignored=true" : "";
     return request<Record<string, unknown>>(`/api/sources/${id}/backfill${q}`, {
       method: "POST",
     });
+  },
+  ignoreWanted: (sourceId?: number) => {
+    const q = sourceId != null ? `?source_id=${sourceId}` : "";
+    return request<{ ok: boolean; ignored: number; source_id: number | null }>(
+      `/api/videos/ignore-wanted${q}`,
+      { method: "POST" },
+    );
   },
   refreshArtwork: (id: number, opts?: { force?: boolean }) => {
     const force = opts?.force !== false;
@@ -542,10 +553,15 @@ export const api = {
     request<{ ok: boolean; downloads_paused: boolean }>("/api/queue/resume", {
       method: "POST",
     }),
-  clearQueue: () =>
-    request<{ ok: boolean; cancelled: number; downloads_paused: boolean }>("/api/queue/clear", {
-      method: "POST",
-    }),
+  clearQueue: (opts?: { ignore?: boolean }) => {
+    const q = opts?.ignore ? "?ignore=true" : "";
+    return request<{
+      ok: boolean;
+      cancelled: number;
+      ignored?: number;
+      downloads_paused: boolean;
+    }>(`/api/queue/clear${q}`, { method: "POST" });
+  },
   retryQueueJob: (id: number) =>
     request<DownloadJob>(`/api/queue/${id}/retry`, { method: "POST" }),
   cancelQueueJob: (id: number) =>

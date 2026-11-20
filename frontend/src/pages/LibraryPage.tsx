@@ -70,6 +70,30 @@ export function LibraryPage({ defaultStatus = "wanted" }: LibraryPageProps) {
     }
   };
 
+  const ignoreAllWanted = async () => {
+    if (
+      !window.confirm(
+        `Ignore ALL Wanted / queued / downloading episodes?\n\n` +
+          `They leave the download queue and will not download again unless you Retry / re-monitor them.\n` +
+          `Clear queue alone only pauses jobs and leaves them on Wanted — this is the permanent cancel.`,
+      )
+    ) {
+      return;
+    }
+    setBusyAll(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const r = await api.ignoreWanted();
+      await load();
+      setMessage(`Ignored ${r.ignored} episode(s). Wanted list cleared.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAll(false);
+    }
+  };
+
   return (
     <>
       <div className="page-header">
@@ -93,6 +117,17 @@ export function LibraryPage({ defaultStatus = "wanted" }: LibraryPageProps) {
           <button className="btn" type="button" disabled={busyAll} onClick={() => void searchAll()}>
             Process queue
           </button>
+          {(status === "wanted" || status === "cutoff") && videos.length > 0 && (
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={busyAll}
+              title="Mark every Wanted episode Ignored and cancel active downloads"
+              onClick={() => void ignoreAllWanted()}
+            >
+              Ignore all Wanted
+            </button>
+          )}
           <select
             className="toolbar-select"
             style={{ width: 180 }}

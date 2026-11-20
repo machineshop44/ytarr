@@ -322,6 +322,15 @@ def clear_system_logs() -> dict:
     return applog.clear_logs()
 
 
+@router.post("/videos/ignore-wanted")
+def ignore_wanted_videos(
+    source_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Bulk-ignore Wanted / queued / downloading episodes (optional per-series filter)."""
+    return monitor.ignore_wanted(db, source_id=source_id)
+
+
 @router.post("/videos/clear-failed")
 def clear_failed_videos(db: Session = Depends(get_db)) -> dict:
     """Mark all failed videos as ignored — clears the System nav badge."""
@@ -541,12 +550,44 @@ def create_source(body: SourceCreate, db: Session = Depends(get_db)) -> SourceOu
     return _source_out(db, source)
 
 
+@router.post("/sources/{source_id}/search-monitored")
+def search_monitored_source(source_id: int, db: Session = Depends(get_db)) -> dict:
+    """Search only already-monitored missing episodes (does not queue unmonitored SEEN)."""
+    source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found")
+    sid = source.id
+
+    def _run() -> None:
+        from ..db import SessionLocal
+
+        sdb = SessionLocal()
+        try:
+            src = sdb.get(MonitoredSource, sid)
+            if not src:
+                return
+            monitor.search_monitored_source(sdb, src)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from ..services import applog
+
+                applog.log_error(f"Search monitored source {sid} failed: {exc}", source="monitor")
+            except Exception:
+                pass
+        finally:
+            sdb.close()
+
+    threading.Thread(target=_run, name=f"ytarr-search-mon-{sid}", daemon=True).start()
+    return {"ok": True, "source_id": sid, "async": True, "started": True}
+
+
 @router.post("/sources/{source_id}/backfill")
 def backfill_source(
     source_id: int,
     include_ignored: bool = False,
     db: Session = Depends(get_db),
 ) -> dict:
+    """Download all: queue every SEEN episode (explicit — not Search Monitored)."""
     source = db.get(MonitoredSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="Source not found")
@@ -984,13 +1025,24 @@ def resume_queue() -> dict:
 
 
 @router.post("/queue/clear")
-def clear_queue(db: Session = Depends(get_db)) -> dict:
-    """Panic stop: cancel all queued jobs and clear wanted items."""
+def clear_queue(
+    ignore: bool = False,
+    db: Session = Depends(get_db),
+) -> dict:
+    """Panic stop: cancel queued jobs. With ignore=true, also Ignore all Wanted."""
     cfg = get_config()
     cfg.downloads_paused = True
     set_config(cfg)
     cancelled = downloader.cancel_all_queued(db)
-    return {"ok": True, "cancelled": cancelled, "downloads_paused": True}
+    ignored = 0
+    if ignore:
+        ignored = int(monitor.ignore_wanted(db).get("ignored") or 0)
+    return {
+        "ok": True,
+        "cancelled": cancelled,
+        "ignored": ignored,
+        "downloads_paused": True,
+    }
 
 
 @router.post("/queue/{job_id}/retry", response_model=DownloadJobOut)

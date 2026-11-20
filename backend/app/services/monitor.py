@@ -890,16 +890,55 @@ def check_source(
     }
 
 
+def search_monitored_source(db: Session, source: MonitoredSource) -> dict:
+    """Sonarr-style Search Monitored: only already-monitored missing episodes.
+
+    Refreshes the catalog, re-queues FAILED → WANTED for this series, and kicks
+    the download queue. Does **not** promote unmonitored SEEN / IGNORED rows, and
+    does not change ``monitor_mode`` (that was flooding 400+ after a mistaken click).
+    """
+    result = check_source(db, source, initial=False)
+    failed = (
+        db.query(Video)
+        .filter(
+            Video.source_id == source.id,
+            Video.status == VideoStatus.FAILED.value,
+        )
+        .all()
+    )
+    for video in failed:
+        video.status = VideoStatus.WANTED.value
+        video.error = None
+        video.retry_count = 0
+        db.add(video)
+    wanted_n = (
+        db.query(Video)
+        .filter(
+            Video.source_id == source.id,
+            Video.status == VideoStatus.WANTED.value,
+        )
+        .count()
+    )
+    db.commit()
+    downloader.enqueue_wanted(db)
+    return {
+        **result,
+        "failed_requeued": len(failed),
+        "wanted_count": wanted_n,
+    }
+
+
 def backfill_source(
     db: Session,
     source: MonitoredSource,
     *,
     include_ignored: bool = False,
 ) -> dict:
-    """Queue SEEN (and optionally IGNORED) videos as wanted, and refresh catalog.
+    """Explicit Download all: queue SEEN (and optionally IGNORED) as wanted.
 
     Ignored episodes stay ignored by default — remonitoring must be explicit
-    (include_ignored=True) so Search/Monitor cannot re-flood the queue.
+    (include_ignored=True). Prefer ``search_monitored_source`` for the series
+    toolbar Search Monitored button.
     """
     result = check_source(db, source, initial=False)
     statuses = [VideoStatus.SEEN.value]
@@ -926,6 +965,35 @@ def backfill_source(
         **result,
         "queued_from_library": len(updated),
     }
+
+
+def ignore_wanted(
+    db: Session,
+    *,
+    source_id: int | None = None,
+) -> dict:
+    """Mark Wanted (and in-flight download) episodes Ignored and cancel their jobs."""
+    q = db.query(Video).filter(
+        Video.status.in_(
+            [
+                VideoStatus.WANTED.value,
+                VideoStatus.QUEUED.value,
+                VideoStatus.DOWNLOADING.value,
+            ]
+        )
+    )
+    if source_id is not None:
+        q = q.filter(Video.source_id == source_id)
+    videos = q.all()
+    n = 0
+    for video in videos:
+        video.status = VideoStatus.IGNORED.value
+        video.error = "Ignored (bulk clear)"
+        db.add(video)
+        cancel_jobs_for_video(db, video, reason="Ignored (bulk clear)")
+        n += 1
+    db.commit()
+    return {"ok": True, "ignored": n, "source_id": source_id}
 
 
 def delete_source_files(source: MonitoredSource, db: Session | None = None) -> dict:
