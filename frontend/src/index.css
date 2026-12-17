@@ -787,24 +787,6 @@ label {
   background: transparent;
 }
 
-.security-banner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.65rem 1rem;
-  background: color-mix(in srgb, var(--warn) 18%, var(--bg));
-  border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
-  color: var(--text);
-}
-
-.security-banner a {
-  color: var(--accent-bright);
-  font-weight: 650;
-  white-space: nowrap;
-}
-
 .error {
   color: var(--danger);
   background: color-mix(in oklch, var(--danger) 10%, transparent);

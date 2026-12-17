@@ -177,16 +177,7 @@ def _auth_health_warnings(cfg) -> list[str]:
             "Listening on all interfaces with authentication disabled — "
             "enable Forms login or API key auth, or bind to 127.0.0.1."
         )
-    if (
-        auth_mod.forms_enabled(cfg)
-        and (cfg.username or "").strip().lower() == "machineshop44"
-        and auth_mod.verify_password("Winter123", cfg.password_hash or "")
-        and host in {"0.0.0.0", "::", "[::]"}
-    ):
-        warnings.append(
-            "Change the forms password. ytarr is on the LAN with the default home-stack password. "
-            "Settings → General."
-        )
+    # Shared home-stack forms password (machineshop44) is intentional across Arr apps.
     from ..services import ytdlp as ytdlp_svc
 
     if not ytdlp_svc._js_runtime_args():

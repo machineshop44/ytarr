@@ -49,7 +49,6 @@ export default function App() {
   const [needsLogin, setNeedsLogin] = useState(false);
   const [authUser, setAuthUser] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
-  const [passwordWarning, setPasswordWarning] = useState<string | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -81,29 +80,6 @@ export default function App() {
       document.body.style.overflow = previous;
     };
   }, [navOpen]);
-
-  useEffect(() => {
-    if (needsLogin || authChecking) return;
-    let alive = true;
-    const load = () => {
-      void api
-        .health()
-        .then((health) => {
-          if (!alive) return;
-          const hit = (health.warnings || []).find((warning) =>
-            /default home-stack password/i.test(warning),
-          );
-          setPasswordWarning(hit || null);
-        })
-        .catch(() => undefined);
-    };
-    load();
-    const id = window.setInterval(load, 60_000);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [needsLogin, authChecking]);
 
   useEffect(() => {
     let alive = true;
@@ -241,7 +217,7 @@ export default function App() {
           <BrandMark size={28} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">v0.1.6.45</div>
+            <div className="brand-sub">v0.1.6.46</div>
           </div>
         </Link>
         <form className="topbar-search" onSubmit={onSearch}>
@@ -282,12 +258,6 @@ export default function App() {
           </button>
         </div>
       </header>
-      {passwordWarning && (
-        <div className="security-banner" role="status">
-          <span>{passwordWarning}</span>
-          <Link to="/settings/general">Change password</Link>
-        </div>
-      )}
       {navOpen && (
         <button type="button" className="nav-backdrop" aria-label="Close menu" onClick={() => setNavOpen(false)} />
       )}
@@ -462,7 +432,7 @@ export default function App() {
               Log out
             </button>
           </div>
-          <div className="muted sidebar-user">ytarr v0.1.6.45</div>
+          <div className="muted sidebar-user">ytarr v0.1.6.46</div>
         </div>
       </aside>
         <main className="main">
