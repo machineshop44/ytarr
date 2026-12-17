@@ -375,6 +375,16 @@ export const api = {
     }),
   clearFailedVideos: () =>
     request<{ ok: boolean; cleared: number }>("/api/videos/clear-failed", { method: "POST" }),
+  retryFailedVideos: () =>
+    request<{ ok: boolean; retried: number; queued: number; downloads_paused: boolean }>(
+      "/api/videos/retry-failed",
+      { method: "POST" },
+    ),
+  retryIgnoredVideos: () =>
+    request<{ ok: boolean; retried: number; queued: number; downloads_paused: boolean }>(
+      "/api/videos/retry-ignored",
+      { method: "POST" },
+    ),
   settings: () => request<Settings>("/api/settings"),
   updateSettings: (body: Partial<Settings> & { password?: string }) => {
     const { api_key: _drop, has_password: _hp, ...rest } = body;
@@ -447,6 +457,7 @@ export const api = {
     body: {
       enabled?: boolean;
       title?: string;
+      folder_name?: string;
       monitor_mode?: string;
       quality?: string;
       media_type?: string;

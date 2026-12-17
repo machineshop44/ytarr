@@ -64,15 +64,9 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
     <div className="login-shell">
       <form className="login-panel" onSubmit={(e) => void onSubmit(e)}>
         <div className="login-brand">
-          <BrandMark size={48} />
-          <div>
-            <div className="brand-name">ytarr</div>
-            <div className="brand-sub">Sign in</div>
-          </div>
+          <BrandMark size={42} />
         </div>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Same username and password as your other *arr apps.
-        </p>
+        <p className="login-kicker">Sign in to continue</p>
         {error && <div className="error">{error}</div>}
         <div className="field">
           <label htmlFor="login-user">Username</label>

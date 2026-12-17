@@ -58,6 +58,7 @@ export function ChannelDetailPage() {
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editTitle, setEditTitle] = useState("");
+  const [editFolder, setEditFolder] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
   const [editMode, setEditMode] = useState("all");
   const [editQuality, setEditQuality] = useState("");
@@ -479,6 +480,7 @@ export function ChannelDetailPage() {
   const openEdit = () => {
     if (!source) return;
     setEditTitle(source.title);
+    setEditFolder(source.folder_name || "");
     setEditEnabled(source.enabled);
     setEditMode(source.monitor_mode || "all");
     setEditQuality(coerceQualityForMedia(source.quality || "", source.media_type || "video"));
@@ -512,12 +514,29 @@ export function ChannelDetailPage() {
     setBusyKey("edit");
     setError(null);
     try {
+      const folderEditable = !source.parent_source_id;
+      const nextFolder = editFolder.trim();
+      const folderChanged =
+        folderEditable && nextFolder !== (source.folder_name || "").trim();
+      if (
+        folderChanged &&
+        source.downloaded_count > 0 &&
+        !window.confirm(
+          `Move the series folder from "${source.folder_name}" to "${nextFolder}"?\n\n` +
+            `Episode files are renamed to match, the same as Sonarr. Plex will rescan ` +
+            `and watch state may reset for renamed episodes.`,
+        )
+      ) {
+        setBusyKey(null);
+        return;
+      }
       const body: Parameters<typeof api.patchSource>[1] = {
         title: editTitle.trim() || source.title,
         enabled: editEnabled,
         quality: editQuality,
         media_type: editMediaType,
         tags: editTags,
+        ...(folderEditable ? { folder_name: nextFolder } : {}),
         ...editPlex,
       };
       const namingChanged = editPlex.naming_mode !== (source.naming_mode || "episode");
@@ -540,9 +559,11 @@ export function ChannelDetailPage() {
       setSource(updated);
       setEditOpen(false);
       setMessage(
-        qualityChanged && source.downloaded_count > 0
-          ? "Series settings saved — quality upgrades queued."
-          : "Series settings saved.",
+        folderChanged
+          ? "Series folder updated. Episode files are being renamed to match."
+          : qualityChanged && source.downloaded_count > 0
+            ? "Series settings saved — quality upgrades queued."
+            : "Series settings saved.",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1537,6 +1558,17 @@ export function ChannelDetailPage() {
                   onChange={(e) => setEditTitle(e.target.value)}
                 />
               </div>
+              <label className="mode-option" style={{ marginBottom: "0.75rem" }}>
+                <input
+                  type="checkbox"
+                  checked={editEnabled}
+                  onChange={(e) => setEditEnabled(e.target.checked)}
+                />
+                <span>
+                  <strong>Monitored</strong>
+                  <small>Include this series in automatic checks.</small>
+                </span>
+              </label>
               <div className="field">
                 <label htmlFor="edit-mode">Monitor</label>
                 <select
@@ -1555,11 +1587,21 @@ export function ChannelDetailPage() {
                     </>
                   )}
                 </select>
+                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                  Same choices as Sonarr: the whole catalog, future uploads only, or none.
+                </p>
               </div>
-              <div className="field">
-                <label htmlFor="edit-quality">
-                  {editMediaType === "audio" ? "Music quality" : "Video quality"}
+              {editMediaType !== "audio" && (
+                <label className="mode-option" style={{ marginBottom: "0.75rem" }}>
+                  <input type="checkbox" checked disabled readOnly />
+                  <span>
+                    <strong>Use season folder</strong>
+                    <small>Episodes are always stored in Season XX folders.</small>
+                  </span>
                 </label>
+              )}
+              <div className="field">
+                <label htmlFor="edit-quality">Quality profile</label>
                 <select
                   id="edit-quality"
                   value={editQuality}
@@ -1573,7 +1615,7 @@ export function ChannelDetailPage() {
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="edit-media">Media type</label>
+                <label htmlFor="edit-media">Series type</label>
                 <select
                   id="edit-media"
                   value={editMediaType}
@@ -1590,17 +1632,36 @@ export function ChannelDetailPage() {
                   ))}
                 </select>
               </div>
-              <label className="mode-option" style={{ marginBottom: 0 }}>
-                <input
-                  type="checkbox"
-                  checked={editEnabled}
-                  onChange={(e) => setEditEnabled(e.target.checked)}
-                />
-                <span>
-                  <strong>Monitored</strong>
-                  <small>Include this series in automatic checks.</small>
-                </span>
-              </label>
+              <div className="field">
+                <label htmlFor="edit-folder">Path</label>
+                {source.parent_source_id ? (
+                  <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                    Seasons are stored in the channel folder
+                    {(() => {
+                      const parent = allSources.find((s) => s.id === source.parent_source_id);
+                      return parent?.folder_name ? (
+                        <>
+                          {" "}
+                          <span className="mono">{parent.folder_name}</span>
+                        </>
+                      ) : null;
+                    })()}
+                    . Open the channel and use Edit to rename it.
+                  </p>
+                ) : (
+                  <>
+                    <input
+                      id="edit-folder"
+                      value={editFolder}
+                      onChange={(e) => setEditFolder(e.target.value)}
+                    />
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                      Series folder under the library root. Saving moves the folder and renames
+                      episode files, the same as Sonarr. \ / : * ? &quot; &lt; &gt; | are removed.
+                    </p>
+                  </>
+                )}
+              </div>
               <div className="field">
                 <label htmlFor="edit-tags">Tags</label>
                 <input
@@ -1615,7 +1676,7 @@ export function ChannelDetailPage() {
               </div>
               {editMediaType !== "audio" && (
                 <>
-                  <h3 style={{ margin: "1rem 0 0.5rem" }}>Plex options</h3>
+                  <h3 style={{ margin: "1rem 0 0.5rem" }}>YouTube</h3>
                   <div className="field">
                     <label htmlFor="edit-naming">Episode naming</label>
                     <select
@@ -1712,22 +1773,31 @@ export function ChannelDetailPage() {
                   </p>
                 </>
               )}
-              <p className="muted" style={{ marginTop: "0.85rem", marginBottom: 0 }}>
-                Path folder: <span className="mono">{source.folder_name}</span>
-              </p>
             </div>
-            <div className="modal-footer">
-              <button className="btn" type="button" onClick={() => setEditOpen(false)}>
-                Cancel
-              </button>
+            <div className="modal-footer" style={{ justifyContent: "space-between" }}>
               <button
-                className="btn btn-primary"
+                className="btn"
                 type="button"
-                disabled={busyKey === "edit"}
-                onClick={() => void saveEdit()}
+                onClick={() => {
+                  setEditOpen(false);
+                  onDelete();
+                }}
               >
-                Save
+                Delete
               </button>
+              <div className="row">
+                <button className="btn" type="button" onClick={() => setEditOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  disabled={busyKey === "edit"}
+                  onClick={() => void saveEdit()}
+                >
+                  Save
+                </button>
+              </div>
             </div>
           </div>
         </div>

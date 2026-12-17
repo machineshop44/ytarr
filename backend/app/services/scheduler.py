@@ -6,7 +6,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 from ..config import get_config
 from ..db import SessionLocal
-from . import downloader, monitor, ytdlp_update
+from . import downloader, incoming, monitor, ytdlp_update
 
 _scheduler: BackgroundScheduler | None = None
 
@@ -29,6 +29,14 @@ def _ytdlp_update_job() -> None:
         ytdlp_update.maybe_update_ytdlp()
     except Exception:
         # Never let updater crashes take down the scheduler
+        pass
+
+
+def _incoming_job() -> None:
+    """Hide .ytarr-incoming and delete leftover per-video folders."""
+    try:
+        incoming.sweep_configured_libraries()
+    except Exception:
         pass
 
 
@@ -86,6 +94,17 @@ def start_scheduler() -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30),
+    )
+    scheduler.add_job(
+        _incoming_job,
+        "interval",
+        minutes=15,
+        id="incoming_cleanup",
+        name="Hide and clean incoming",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(minutes=2),
     )
     scheduler.add_job(
         _plex_watch_job,

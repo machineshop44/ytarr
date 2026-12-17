@@ -184,8 +184,16 @@ def _auth_health_warnings(cfg) -> list[str]:
         and host in {"0.0.0.0", "::", "[::]"}
     ):
         warnings.append(
-            "Forms login still uses the default home-stack password while bound on the LAN. "
-            "Change it under Settings → General if this instance is reachable outside your house."
+            "Change the forms password. ytarr is on the LAN with the default home-stack password. "
+            "Settings → General."
+        )
+    from ..services import ytdlp as ytdlp_svc
+
+    if not ytdlp_svc._js_runtime_args():
+        warnings.append(
+            "No JavaScript runtime (Node.js or Deno) is installed. "
+            "YouTube downloads return HTTP 403 without one. "
+            "Install Node.js or Deno on this PC, then restart ytarr."
         )
     return warnings
 
@@ -329,6 +337,50 @@ def ignore_wanted_videos(
 ) -> dict:
     """Bulk-ignore Wanted / queued / downloading episodes (optional per-series filter)."""
     return monitor.ignore_wanted(db, source_id=source_id)
+
+
+@router.post("/videos/retry-ignored")
+def retry_ignored_videos(db: Session = Depends(get_db)) -> dict:
+    """Put every ignored episode back on the download queue."""
+    videos = db.query(Video).filter(Video.status == VideoStatus.IGNORED.value).all()
+    n = 0
+    for video in videos:
+        video.status = VideoStatus.WANTED.value
+        video.error = None
+        video.retry_count = 0
+        db.add(video)
+        n += 1
+    if n:
+        db.commit()
+    queued = downloader.enqueue_wanted(db, limit=2000) if n else 0
+    return {
+        "ok": True,
+        "retried": n,
+        "queued": queued,
+        "downloads_paused": bool(get_config().downloads_paused),
+    }
+
+
+@router.post("/videos/retry-failed")
+def retry_failed_videos(db: Session = Depends(get_db)) -> dict:
+    """Put every failed episode back on the download queue."""
+    videos = db.query(Video).filter(Video.status == VideoStatus.FAILED.value).all()
+    n = 0
+    for video in videos:
+        video.status = VideoStatus.WANTED.value
+        video.error = None
+        video.retry_count = 0
+        db.add(video)
+        n += 1
+    if n:
+        db.commit()
+    queued = downloader.enqueue_wanted(db, limit=2000) if n else 0
+    return {
+        "ok": True,
+        "retried": n,
+        "queued": queued,
+        "downloads_paused": bool(get_config().downloads_paused),
+    }
 
 
 @router.post("/videos/clear-failed")
@@ -637,6 +689,13 @@ def patch_source(
         source.enabled = body.enabled
     if body.title is not None:
         source.title = body.title
+    folder_move: dict | None = None
+    if body.folder_name is not None and not source.parent_source_id:
+        try:
+            folder_move = rename.retarget_show_folder(db, source, body.folder_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        db.refresh(source)
     if body.monitor_mode is not None:
         source.monitor_mode = body.monitor_mode
     if body.quality is not None:
@@ -666,7 +725,9 @@ def patch_source(
     db.add(source)
     db.commit()
     db.refresh(source)
-    if (source.naming_mode or "episode") != old_naming:
+    if (source.naming_mode or "episode") != old_naming and not (
+        folder_move and folder_move.get("changed")
+    ):
         # Filenames follow the naming mode — rename this series on disk (background)
         from ..db import SessionLocal
 
@@ -687,6 +748,28 @@ def patch_source(
                 s.close()
 
         threading.Thread(target=_rename_bg, name=f"ytarr-rename-{sid}", daemon=True).start()
+    if folder_move and folder_move.get("changed"):
+        from ..db import SessionLocal
+
+        move_ids = [int(i) for i in folder_move.get("source_ids") or []]
+        date_mode_move = source.naming_mode == "date"
+
+        def _folder_rename_bg() -> None:
+            s = SessionLocal()
+            try:
+                for sid in move_ids:
+                    row = s.get(MonitoredSource, sid)
+                    if date_mode_move and row is not None and not row.parent_source_id:
+                        monitor.refresh_exact_dates(s, row)
+                    _notify_renamed_folders(rename.apply_renames(s, source_id=sid))
+            except Exception:
+                s.rollback()
+            finally:
+                s.close()
+
+        threading.Thread(
+            target=_folder_rename_bg, name=f"ytarr-folder-{source.id}", daemon=True
+        ).start()
     # Quality upgrade: re-queue downloaded episodes when quality preset changes.
     # Keep the existing file until a new download succeeds (organize replaces it).
     new_quality = (source.quality or "").strip().lower()

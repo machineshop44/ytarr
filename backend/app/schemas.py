@@ -90,6 +90,7 @@ class PlaylistEntriesResponse(BaseModel):
 class SourceUpdate(BaseModel):
     enabled: bool | None = None
     title: str | None = None
+    folder_name: str | None = None
     monitor_mode: str | None = Field(default=None, pattern="^(new|all|video|none)$")
     quality: str | None = None
     media_type: str | None = Field(default=None, pattern="^(video|audio)$")

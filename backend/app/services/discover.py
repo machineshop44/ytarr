@@ -179,7 +179,7 @@ def _mine_local_tags(db: Session, channels: list[MonitoredSource]) -> Counter[st
 def _fetch_remote_tags(channel: MonitoredSource) -> list[str]:
     """Best-effort tags/categories from yt-dlp channel metadata."""
     try:
-        raw = ytdlp.channel_topic_tags(channel.url)
+        raw = ytdlp.channel_topic_tags(channel.url, timeout=25)
     except Exception:  # noqa: BLE001
         return []
     out: list[str] = []
@@ -229,7 +229,7 @@ def discover_from_library(
             based_on[title_tag.lower()] = channel.title
 
     if enrich_remote:
-        for channel in channels[:5]:
+        for channel in channels[:3]:
             for tag in _fetch_remote_tags(channel):
                 weights[tag] += 4
                 sources_by_tag.setdefault(tag.lower(), "metadata_tag")
@@ -246,7 +246,7 @@ def discover_from_library(
         key = tag.lower()
         source_kind = sources_by_tag.get(key, "title_tag")
         try:
-            hits = ytdlp.search_youtube(tag, kind="channel", limit=per_tag + 4)
+            hits = ytdlp.search_youtube(tag, kind="channel", limit=per_tag + 4, timeout=40)
         except ytdlp.YtDlpError as exc:
             # Surface cookie/DPAPI failures instead of empty Discover sections
             if ytdlp._is_dpapi_cookie_error(str(exc)):

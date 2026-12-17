@@ -32,12 +32,30 @@ _browser_lock = threading.Lock()
 _instance_mutex = None  # keep handle alive for process lifetime
 
 
+def _rotate_log(path: Path, *, max_bytes: int = 2_000_000, backups: int = 2) -> None:
+    try:
+        if not path.exists() or path.stat().st_size <= max_bytes:
+            return
+        oldest = path.with_name(f"{path.name}.{backups}")
+        if oldest.exists():
+            oldest.unlink()
+        for index in range(backups - 1, 0, -1):
+            src = path.with_name(f"{path.name}.{index}")
+            dest = path.with_name(f"{path.name}.{index + 1}")
+            if src.exists():
+                src.replace(dest)
+        path.replace(path.with_name(f"{path.name}.1"))
+    except OSError:
+        pass
+
+
 def _boot_log(msg: str) -> None:
     """Always try to leave a breadcrumb (install data dir + %TEMP%)."""
     line = time.strftime("%Y-%m-%d %H:%M:%S") + " " + msg + "\n"
     for path in (LOG_PATH, BOOT_LOG):
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            _rotate_log(path)
             with path.open("a", encoding="utf-8") as f:
                 f.write(line)
         except Exception:

@@ -117,9 +117,45 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
               ? "Active and queued yt-dlp downloads."
               : tab === "history"
                 ? "Recent download history for this instance."
-                : "Ignored episodes (permanent skips). Unblock to return them to Seen."}
+                : "Ignored episodes. Retry puts them back on the download queue. Unblock returns them to Seen."}
           </p>
         </div>
+        {tab === "blocklist" && blocklist.length > 0 && (
+          <div className="row">
+            <button
+              className="btn btn-primary"
+              type="button"
+              disabled={busy}
+              title="Put every ignored episode back on the download queue"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Add all ignored episodes back to the download queue?\n\nThey will download again.",
+                  )
+                ) {
+                  return;
+                }
+                setBusy(true);
+                setMessage(null);
+                void api
+                  .retryIgnoredVideos()
+                  .then(async (r) => {
+                    await api.processQueue().catch(() => undefined);
+                    await load();
+                    setMessage(
+                      r.downloads_paused
+                        ? `Moved ${r.retried} ignored episode(s) to Wanted. Downloads are paused — resume them in Activity.`
+                        : `Queued ${r.queued} of ${r.retried} ignored episode(s).`,
+                    );
+                  })
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Retry all
+            </button>
+          </div>
+        )}
         {tab === "queue" && (
           <div className="row" style={{ gap: "0.5rem", flexWrap: "wrap" }}>
             <button
@@ -255,23 +291,43 @@ export function ActivityPage({ tab = "queue" }: ActivityPageProps) {
                   <td className="muted">{item.error || "ignored"}</td>
                   <td className="mono muted">{formatWhen(item.updated_at)}</td>
                   <td>
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={busyId === item.id}
-                      onClick={() => {
-                        setBusyId(item.id);
-                        void api
-                          .unblock(item.id)
-                          .then(() => load())
-                          .catch((err) =>
-                            setError(err instanceof Error ? err.message : String(err)),
-                          )
-                          .finally(() => setBusyId(null));
-                      }}
-                    >
-                      Unblock
-                    </button>
+                    <div className="row">
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => {
+                          setBusyId(item.id);
+                          void api
+                            .retryVideo(item.id)
+                            .then(() => api.processQueue())
+                            .then(() => load())
+                            .catch((err) =>
+                              setError(err instanceof Error ? err.message : String(err)),
+                            )
+                            .finally(() => setBusyId(null));
+                        }}
+                      >
+                        Retry
+                      </button>
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => {
+                          setBusyId(item.id);
+                          void api
+                            .unblock(item.id)
+                            .then(() => load())
+                            .catch((err) =>
+                              setError(err instanceof Error ? err.message : String(err)),
+                            )
+                            .finally(() => setBusyId(null));
+                        }}
+                      >
+                        Unblock
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

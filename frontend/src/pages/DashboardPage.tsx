@@ -277,7 +277,7 @@ export function DashboardPage() {
           disabled={busy || deleting}
           onClick={toggleEditMode}
         >
-          {editMode ? "Done" : "Edit"}
+          {editMode ? "Done" : "Select Series"}
         </button>
         {!editMode && (
           <>

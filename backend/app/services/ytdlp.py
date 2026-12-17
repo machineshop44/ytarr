@@ -839,6 +839,7 @@ def search_youtube(
     *,
     kind: str = "channel",
     limit: int = 12,
+    timeout: int = 90,
 ) -> list[SearchHit]:
     """Search YouTube via yt-dlp (Sonarr/TVDB-style lookup)."""
     q = query.strip()
@@ -865,7 +866,7 @@ def search_youtube(
         search_url = f"ytsearch{limit}:{q}"
 
     args = ["--flat-playlist", "--dump-json", "--no-download", "--playlist-end", str(limit), search_url]
-    result = _run(args, timeout=180)
+    result = _run(args, timeout=timeout)
     if result.returncode != 0:
         raise YtDlpError(_ytdlp_failure_message(result, "YouTube search failed"))
 
@@ -951,7 +952,7 @@ def search_youtube(
     return hits
 
 
-def channel_topic_tags(channel_url: str) -> list[str]:
+def channel_topic_tags(channel_url: str, *, timeout: int = 45) -> list[str]:
     """Pull tags/categories from a channel (and a few recent uploads) via yt-dlp."""
     result = _run(
         [
@@ -962,7 +963,7 @@ def channel_topic_tags(channel_url: str) -> list[str]:
             "--no-download",
             channel_url,
         ],
-        timeout=90,
+        timeout=timeout,
     )
     if result.returncode != 0 or not result.stdout:
         err = (result.stderr or result.stdout or "").strip()
@@ -1519,6 +1520,84 @@ def _normalize_sponsorblock_categories(raw: str | None) -> str | None:
     return ",".join(parts) if parts else None
 
 
+# Logged-in yt-dlp defaults include web_embedded (and sometimes web). As of late 2026
+# those format URLs 403 unless a PO-token plugin is running. android/ios/mweb are worse:
+# they require a GVS PO token, and android/ios ignore account cookies. Keep yt-dlp's
+# maintained client list and drop only the broken one; tv_samsung is the last resort.
+_YT_PLAYER_CLIENTS = "default,-web_embedded"
+_YT_PLAYER_CLIENTS_FALLBACK = "tv_samsung"
+
+
+_INCOMPLETE_MEDIA_STEM = re.compile(r"\.(?:f\d+|temp|part)$", re.IGNORECASE)
+_PRINTABLE_MEDIA_EXTS = {".mkv", ".mp4", ".webm", ".m4a", ".mp3", ".opus", ".flac"}
+
+
+def _printed_media_path(line: str) -> Path | None:
+    """A finished media path printed by yt-dlp, not a merge fragment."""
+    text = line.strip()
+    merged = re.search(r'Merging formats into "(.+?)"', text)
+    if merged:
+        text = merged.group(1).strip()
+    elif "Destination:" in text:
+        text = text.split("Destination:", 1)[1].strip().strip('"')
+    elif text.startswith("["):
+        return None
+    if not text or ("/" not in text and "\\" not in text):
+        return None
+    try:
+        candidate = Path(text)
+    except (OSError, ValueError):
+        return None
+    if candidate.suffix.lower() not in _PRINTABLE_MEDIA_EXTS:
+        return None
+    if _INCOMPLETE_MEDIA_STEM.search(candidate.stem):
+        return None
+    return candidate
+
+
+def _subtitle_only_failure(lines: list[str]) -> bool:
+    """True when every ERROR line is a subtitle fetch (often HTTP 429)."""
+    errors = [ln for ln in lines if "ERROR:" in ln]
+    if not errors:
+        return False
+    return all("subtitle" in ln.lower() for ln in errors)
+
+
+# yt-dlp downloads subtitles before the video. A 429 there aborts with an empty
+# folder, and retrying with subtitles still on just 429s again. After one hit,
+# skip subtitles for a while so a failed batch can drain.
+_SUBTITLE_COOLDOWN_SEC = 20 * 60
+_subtitle_pause_until = 0.0
+_subtitle_pause_lock = threading.Lock()
+
+
+def _subs_paused() -> bool:
+    return time.monotonic() < _subtitle_pause_until
+
+
+def _pause_subtitles() -> None:
+    global _subtitle_pause_until
+    with _subtitle_pause_lock:
+        now = time.monotonic()
+        if now < _subtitle_pause_until:
+            _subtitle_pause_until = now + _SUBTITLE_COOLDOWN_SEC
+            return
+        _subtitle_pause_until = now + _SUBTITLE_COOLDOWN_SEC
+        fresh = True
+    if not fresh:
+        return
+    try:
+        from . import applog
+
+        applog.log_warning(
+            "YouTube returned HTTP 429 for subtitles. "
+            "Videos will download without subtitles for 20 minutes, then subtitles will be tried again.",
+            source="ytdlp",
+        )
+    except Exception:
+        pass
+
+
 def _is_player_client_retryable(blob: str) -> bool:
     b = blob.lower()
     needles = (
@@ -1536,6 +1615,192 @@ def _is_player_client_retryable(blob: str) -> bool:
         "unable to download api page",
     )
     return any(n in b for n in needles)
+
+
+def _incoming_dir(library_root: Path, video_id: str) -> Path:
+    """Short per-video folder. Titles are not in the filename, so Windows cannot
+    trim the id off the end, and the finished file is always in a known place."""
+    from .incoming import ensure_incoming
+
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", (video_id or "").strip())[:64] or "video"
+    root = ensure_incoming(library_root)
+    dest = root / safe
+    dest.mkdir(parents=True, exist_ok=True)
+    return dest
+
+
+def _discard_fragments(folder: Path, *, keep: Path) -> None:
+    from .rename import is_complete_media_file, is_media_file
+
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return
+    for path in children:
+        if not path.is_file() or path.resolve() == keep.resolve():
+            continue
+        if path.name.startswith(keep.stem + ".") and not is_media_file(path):
+            continue
+        if is_media_file(path) and not is_complete_media_file(path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _merge_fragments(folder: Path) -> Path | None:
+    """ffmpeg-copy a leftover video+audio pair when yt-dlp deleted the merged name."""
+    from .rename import is_media_file
+
+    try:
+        children = [p for p in folder.iterdir() if p.is_file()]
+    except OSError:
+        return None
+    frags = [p for p in children if is_media_file(p) and _INCOMPLETE_MEDIA_STEM.search(p.stem)]
+    if len(frags) < 2:
+        return None
+    audio_exts = {".m4a", ".mp3", ".opus", ".ogg", ".wav", ".aac"}
+    audioish = [p for p in frags if p.suffix.lower() in audio_exts]
+    videoish = [p for p in frags if p not in audioish]
+    if not videoish:
+        return None
+    videoish.sort(key=lambda p: p.stat().st_size if p.exists() else 0, reverse=True)
+    video = videoish[0]
+    if audioish:
+        audio = max(audioish, key=lambda p: p.stat().st_size if p.exists() else 0)
+    elif len(videoish) >= 2:
+        audio = videoish[1]
+    else:
+        return None
+    ffmpeg = resolve_ffmpeg()
+    if ffmpeg is None:
+        return None
+    base = _INCOMPLETE_MEDIA_STEM.sub("", video.stem) or video.stem
+    out = folder / f"{base}.mkv"
+    proc = subprocess.run(
+        [
+            str(ffmpeg),
+            "-y",
+            "-i",
+            str(video),
+            "-i",
+            str(audio),
+            "-c",
+            "copy",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            str(out),
+        ],
+        check=False,
+        capture_output=True,
+        **_subprocess_hide_kwargs(),
+    )
+    if proc.returncode == 0 and out.exists() and out.stat().st_size > 0:
+        return out
+    try:
+        if out.exists():
+            out.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def _pick_finished_media(folder: Path) -> Path | None:
+    from .rename import is_complete_media_file, is_media_file
+
+    try:
+        children = [p for p in folder.iterdir() if p.is_file()]
+    except OSError:
+        return None
+    complete = [p for p in children if is_complete_media_file(p)]
+    if complete:
+        complete.sort(key=lambda p: p.stat().st_size if p.exists() else 0, reverse=True)
+        return complete[0]
+    temps = [
+        p
+        for p in children
+        if is_media_file(p)
+        and (p.stem.lower().endswith(".temp") or p.stem.lower().endswith(".uncut"))
+    ]
+    if temps:
+        temps.sort(key=lambda p: p.stat().st_size if p.exists() else 0, reverse=True)
+        best = temps[0]
+        stem = re.sub(r"\.(?:temp|uncut)$", "", best.stem, flags=re.IGNORECASE)
+        target = best.with_name(stem + best.suffix)
+        try:
+            if target.exists():
+                target.unlink()
+            best.rename(target)
+            return target
+        except OSError:
+            return best if best.exists() else None
+    return _merge_fragments(folder)
+
+
+def _adopt_download(staging: Path | None, printed: Path | None) -> Path | None:
+    """Use the real file on disk, not the path yt-dlp printed before deleting a fragment."""
+    from .rename import is_complete_media_file
+
+    candidates: list[Path] = []
+    if printed is not None:
+        candidates.append(printed)
+        if printed.suffix:
+            for ext in (".mkv", ".mp4", ".webm", ".m4a", ".flac"):
+                alt = printed.with_suffix(ext)
+                if alt not in candidates:
+                    candidates.append(alt)
+    for path in candidates:
+        try:
+            if path.exists() and is_complete_media_file(path):
+                _discard_fragments(path.parent, keep=path)
+                return path
+        except OSError:
+            continue
+    if staging is None or not staging.exists():
+        return None
+    picked = _pick_finished_media(staging)
+    if picked is not None:
+        _discard_fragments(staging, keep=picked)
+    return picked
+
+
+def _staging_note(folder: Path | None) -> str:
+    if folder is None:
+        return "no staging folder"
+    try:
+        children = [p for p in folder.iterdir() if p.is_file()]
+    except OSError as exc:
+        return f"could not list {folder}: {exc}"
+    if not children:
+        return f"{folder} is empty"
+    bits = []
+    for path in children[:12]:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = -1
+        bits.append(f"{path.name} ({size} bytes)")
+    extra = f" +{len(children) - 12} more" if len(children) > 12 else ""
+    return f"{folder}: " + ", ".join(bits) + extra
+
+
+def _clear_partials(folder: Path) -> None:
+    """Drop resume leftovers. Keep any real media so a retry cannot erase it."""
+    try:
+        children = list(folder.iterdir())
+    except OSError:
+        return
+    for path in children:
+        name = path.name.lower()
+        if not path.is_file():
+            continue
+        if name.endswith(".part") or name.endswith(".ytdl"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def download_video(
@@ -1558,13 +1823,21 @@ def download_video(
     subtitle_langs: str = "en.*",
     auto_subtitles: bool = False,
     sponsorblock_mark_categories: str | None = None,
+    video_id: str | None = None,
 ) -> Path | None:
     """Download one video. Writes ``<name>.info.json`` beside the media (see read_info_json)."""
     from . import quality as quality_svc
 
     library_root.mkdir(parents=True, exist_ok=True)
-    # Keep template separators as yt-dlp expects (/); don't let Path flip them on Windows
-    outtmpl = str(library_root).rstrip("\\/") + "/" + output_template.lstrip("/\\")
+    # Stage as "<id>.<ext>" in a private folder. The old template put a long title
+    # in the filename, yt-dlp then printed a merge fragment and deleted it, and the
+    # finished file was easy to miss. Organize still applies the Plex name afterwards.
+    staging: Path | None = None
+    if (video_id or "").strip():
+        staging = _incoming_dir(library_root, video_id.strip())
+        outtmpl = staging.as_posix() + "/%(id)s.%(ext)s"
+    else:
+        outtmpl = str(library_root).rstrip("\\/") + "/" + output_template.lstrip("/\\")
     sb_cats = _normalize_sponsorblock_categories(sponsorblock_categories)
     if extract_audio and not _ffmpeg_available():
         raise YtDlpError(
@@ -1586,7 +1859,14 @@ def download_video(
     fmt, needs_merge = _resolve_format(format_selector)
     have_ffmpeg = _ffmpeg_available()
 
-    def _build_args(*, player_clients: str | None = None, include_cookies: bool = True) -> list[str]:
+    subtitle_blocked = False
+
+    def _build_args(
+        *,
+        player_clients: str | None = None,
+        include_cookies: bool = True,
+        skip_subs: bool = False,
+    ) -> list[str]:
         args = [
             *_common_prefix_args(include_cookies=include_cookies),
             "--newline",
@@ -1604,14 +1884,16 @@ def download_video(
             fmt,
             "-o",
             outtmpl,
+            "--force-overwrites",
+            # --print implies simulate unless a later stage or --no-simulate is set.
+            # Simulate exits 0 and writes nothing, which showed up as "no media file".
+            "--no-simulate",
             "--print",
             "after_move:filepath",
-            "--print",
-            "filepath",
             "--write-info-json",
         ]
-        if player_clients:
-            args.extend(["--extractor-args", f"youtube:player_client={player_clients}"])
+        clients = player_clients or _YT_PLAYER_CLIENTS
+        args.extend(["--extractor-args", f"youtube:player_client={clients}"])
         if sys.platform.startswith("win"):
             args[0:0] = ["--windows-filenames"]
         if extract_audio:
@@ -1634,9 +1916,11 @@ def download_video(
                 args.append("--write-thumbnail")
                 if have_ffmpeg:
                     args.extend(["--convert-thumbnails", "jpg"])
-            if write_subtitles:
+            if write_subtitles and not skip_subs and not _subs_paused():
                 langs = (subtitle_langs or "en.*").strip() or "en.*"
-                args.extend(["--write-subs", "--sub-langs", langs])
+                # Subtitles are fetched before the video. A 429 used to abort the
+                # job with an empty folder; the caller retries once without them.
+                args.extend(["--write-subs", "--sub-langs", langs, "--sleep-subtitles", "5"])
                 if auto_subtitles:
                     args.append("--write-auto-subs")
                 if have_ffmpeg:
@@ -1668,8 +1952,11 @@ def download_video(
             with _download_proc_lock:
                 _download_procs[int(job_id)] = proc
 
+        nonlocal last_tail, subtitle_blocked
         file_path: Path | None = None
+        existing_path: Path | None = None
         tail: list[str] = []
+        error_lines: list[str] = []
         code = -1
         assert proc.stdout is not None
         try:
@@ -1679,18 +1966,22 @@ def download_video(
                     tail.append(line)
                     if len(tail) > 40:
                         tail = tail[-40:]
+                    if "ERROR:" in line:
+                        error_lines.append(line)
                 match = PROGRESS_RE.search(line)
                 if match and progress_cb:
                     try:
                         progress_cb(float(match.group("pct")))
                     except ValueError:
                         pass
-                if line and not line.startswith("[") and Path(line).suffix and ("/" in line or "\\" in line):
-                    candidate = Path(line.strip())
-                    if candidate.suffix.lower() in {".mkv", ".mp4", ".webm", ".m4a", ".mp3", ".opus", ".flac"}:
-                        file_path = candidate
+                candidate = _printed_media_path(line)
+                if candidate is not None:
+                    file_path = candidate
+                    if candidate.exists():
+                        existing_path = candidate
 
             code = proc.wait()
+            last_tail = list(tail)
         except Exception:
             _kill_proc_tree(proc)
             raise
@@ -1707,6 +1998,18 @@ def download_video(
                 _killed_jobs.discard(int(job_id))
             if cancelled:
                 raise YtDlpError("Cancelled")
+
+        if existing_path is not None:
+            file_path = existing_path
+
+        if code != 0 and _subtitle_only_failure(error_lines):
+            # Subtitles are requested before the video file exists. Keep a file if
+            # one was already written; otherwise the caller retries with subs off.
+            _pause_subtitles()
+            subtitle_blocked = True
+            if file_path is not None and file_path.exists():
+                return file_path
+            return None
 
         if code != 0:
             err_lines = [
@@ -1743,38 +2046,92 @@ def download_video(
                         "Settings → Download Clients (prefer cookies.txt over "
                         "Chrome/Edge cookies-from-browser on Windows)."
                     )
-            if "javascript runtime" in blob and not _js_runtime_args():
-                hint += " Install Node.js so yt-dlp can extract YouTube formats."
+                if not _js_runtime_args():
+                    hint += (
+                        " No Node.js or Deno is on PATH — YouTube format extraction "
+                        "403s without a JavaScript runtime. Install one and restart ytarr."
+                    )
+                hint += (
+                    " Also run System → Updates so yt-dlp is current, then Retry."
+                )
             raise YtDlpError(
                 _enrich_ytdlp_error(f"yt-dlp failed (exit {code}): {detail}.{hint}".strip())
             )
         return file_path
 
-    try:
-        path = _run_once(_build_args())
-    except YtDlpError as exc:
-        if str(exc).strip() == "Cancelled":
-            raise
-        if _is_browser_cookie_error(str(exc)):
-            try:
-                from . import applog
+    last_tail: list[str] = []
 
-                applog.log_error(
-                    "Browser cookies failed on download; retrying without cookies. "
-                    + _BROWSER_COOKIES_GUIDANCE,
-                    source="ytdlp",
+    def _attempt(*, include_cookies: bool = True, skip_subs: bool = False) -> Path | None:
+        try:
+            return _run_once(_build_args(include_cookies=include_cookies, skip_subs=skip_subs))
+        except YtDlpError as exc:
+            if str(exc).strip() == "Cancelled":
+                raise
+            if _is_browser_cookie_error(str(exc)):
+                try:
+                    from . import applog
+
+                    applog.log_error(
+                        "Browser cookies failed on download; retrying without cookies. "
+                        + _BROWSER_COOKIES_GUIDANCE,
+                        source="ytdlp",
+                    )
+                except Exception:
+                    pass
+                return _run_once(_build_args(include_cookies=False, skip_subs=skip_subs))
+            if not _is_player_client_retryable(str(exc)):
+                raise
+            # Drop the PO-token clients. android/ios/mweb 403 the same way.
+            return _run_once(
+                _build_args(
+                    player_clients=_YT_PLAYER_CLIENTS_FALLBACK,
+                    include_cookies=include_cookies,
+                    skip_subs=skip_subs,
                 )
-            except Exception:
-                pass
-            path = _run_once(_build_args(include_cookies=False))
-        elif not _is_player_client_retryable(str(exc)):
+            )
+
+    def _return_found(printed: Path | None) -> Path | None:
+        found = _adopt_download(staging, printed)
+        if found is not None and progress_cb:
+            progress_cb(100.0)
+        return found
+
+    def _once(skip_subs: bool) -> Path | None:
+        try:
+            printed = _attempt(skip_subs=skip_subs)
+        except YtDlpError as exc:
+            if str(exc).strip() == "Cancelled":
+                raise
+            found = _adopt_download(staging, None)
+            if found is not None:
+                if progress_cb:
+                    progress_cb(100.0)
+                return found
             raise
-        else:
-            # One fallback with alternate YouTube player clients
-            path = _run_once(_build_args(player_clients="android,ios,mweb"))
-    if progress_cb:
-        progress_cb(100.0)
-    return path
+        return _return_found(printed)
+
+    skip_subs = _subs_paused()
+    found = _once(skip_subs)
+    if found is not None:
+        return found
+    # A subtitle 429 happens before the video is written. Fetch the video once
+    # without subtitles instead of repeating the same 429.
+    if subtitle_blocked and not skip_subs:
+        skip_subs = True
+        found = _once(True)
+        if found is not None:
+            return found
+    # A leftover .part/.ytdl can make yt-dlp skip the download and exit 0.
+    if staging is not None:
+        _clear_partials(staging)
+        found = _once(skip_subs)
+        if found is not None:
+            return found
+    detail = " | ".join(last_tail[-8:]) or "yt-dlp produced no output"
+    raise YtDlpError(
+        "Download finished but no media file was found on disk. "
+        f"{_staging_note(staging)}. yt-dlp: {detail}"
+    )
 
 
 def video_page_url(video_id: str) -> str:

@@ -987,8 +987,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
             <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
               <h3 style={{ marginTop: 0 }}>Appearance</h3>
               <p className="muted" style={{ marginTop: 0 }}>
-                Forest matches Lidarr&apos;s green. YouTube uses a scarlet accent on a charcoal
-                shell — pick whichever fits the room.
+                Forest is the green accent. YouTube uses scarlet. Teal is the light Sonarr header.
               </p>
               <div className="theme-option-grid">
                 {THEME_OPTIONS.map((opt) => (

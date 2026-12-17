@@ -41,8 +41,17 @@ MEDIA_EXTS = frozenset(
 _SIDECAR_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt", ".ass", ".nfo", ".info.json")
 
 
+# yt-dlp intermediate names: "Title [id].f401.mp4", ".temp.mkv", ".part.mp4"
+_INCOMPLETE_STEM = re.compile(r"\.(?:f\d+|temp|part)$", re.IGNORECASE)
+
+
 def is_media_file(path: Path) -> bool:
     return path.suffix.lower() in MEDIA_EXTS
+
+
+def is_complete_media_file(path: Path) -> bool:
+    """Finished media, not a merge fragment or partial."""
+    return is_media_file(path) and not _INCOMPLETE_STEM.search(path.stem)
 
 
 def sidecars_for(media: Path) -> list[Path]:
@@ -123,6 +132,78 @@ def _date_prefix(video: Video, current: Path | None = None) -> str | None:
 
 def _is_audio(source: MonitoredSource | None) -> bool:
     return bool(source) and (source.media_type or "video").strip().lower() == "audio"
+
+
+def retarget_show_folder(db: Session, source: MonitoredSource, folder_name: str) -> dict:
+    """Change the on-disk series folder (Sonarr path) and queue filename updates.
+
+    Nested playlists live in the parent channel folder, so only the channel
+    (or a standalone series) can be moved.
+    """
+    if getattr(source, "parent_source_id", None):
+        raise ValueError("This season is stored in the channel folder. Rename the channel instead.")
+    new = _safe_name(folder_name)
+    if not new or new == "Untitled":
+        raise ValueError("Folder name is empty after removing characters Windows cannot use.")
+    old = show_folder_name(source)
+    if new == old:
+        source.folder_name = new
+        db.add(source)
+        db.commit()
+        return {"changed": False, "folder_name": new, "source_ids": []}
+
+    root = _library_root_for(source)
+    old_dir = root / old
+    new_dir = root / new
+    if (
+        old_dir.exists()
+        and new_dir.exists()
+        and old_dir.resolve() != new_dir.resolve()
+    ):
+        raise ValueError(f"A folder named {new} already exists in the library.")
+
+    source.folder_name = new
+    db.add(source)
+    db.commit()
+
+    if old_dir.exists() and old_dir.resolve() != new_dir.resolve():
+        new_dir.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.move(str(old_dir), str(new_dir))
+        except OSError as exc:
+            source.folder_name = old
+            db.add(source)
+            db.commit()
+            raise ValueError(f"Could not move the folder: {exc}") from exc
+
+        def _swap(path: str) -> str:
+            text = str(Path(path))
+            old_s = str(old_dir)
+            if text.lower().startswith(old_s.lower()):
+                return str(new_dir) + text[len(old_s) :]
+            return path
+
+        child_ids = [
+            row.id
+            for row in db.query(MonitoredSource.id)
+            .filter(MonitoredSource.parent_source_id == source.id)
+            .all()
+        ]
+        owner_ids = [source.id, *child_ids]
+        for row in db.query(MonitoredSource).filter(MonitoredSource.id.in_(owner_ids)).all():
+            for attr in ("poster_path", "fanart_path"):
+                current = getattr(row, attr, None)
+                if current:
+                    setattr(row, attr, _swap(str(current)))
+            db.add(row)
+        for video in db.query(Video).filter(Video.source_id.in_(owner_ids)).all():
+            if video.file_path:
+                video.file_path = _swap(video.file_path)
+                db.add(video)
+        db.commit()
+        return {"changed": True, "folder_name": new, "source_ids": owner_ids}
+
+    return {"changed": True, "folder_name": new, "source_ids": [source.id]}
 
 
 def show_folder_name(source: MonitoredSource) -> str:

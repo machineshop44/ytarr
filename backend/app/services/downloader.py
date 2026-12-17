@@ -21,38 +21,97 @@ _active = 0
 MIN_FREE_BYTES = 500 * 1024 * 1024
 
 
+def _id_in_name(name: str, video_id: str) -> bool:
+    if not video_id:
+        return False
+    if f"[{video_id}]" in name or f"({video_id})" in name:
+        return True
+    stem = Path(name).stem
+    return stem == video_id or stem.startswith(f"{video_id}.")
+
+
+def _prefer_dirs(library_root: Path, source: MonitoredSource | None, video_id: str) -> list[Path]:
+    import re
+
+    from . import rename
+
+    prefer: list[Path] = []
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", (video_id or "").strip())[:64]
+    if safe:
+        prefer.append(library_root / ".ytarr-incoming" / safe)
+    if source is not None:
+        show = rename.show_folder_name(source)
+        prefer.append(library_root / show)
+        prefer.append(library_root / show / f"Season {rename.season_number_for(source):02d}")
+        folder = (source.folder_name or "").strip()
+        if folder and folder != show:
+            prefer.append(library_root / folder)
+    prefer.append(library_root)
+    return prefer
+
+
 def _find_downloaded_file(
     video_id: str,
     *,
     prefer_dirs: list[Path] | None = None,
 ) -> Path | None:
-    """Look for a completed file under the show folder only — never the whole library."""
-    from .rename import is_media_file
+    """Find this video's finished file.
 
-    needles = (f"[{video_id}]", f"({video_id})")
+    Staging files are named ``<id>.ext``. Older downloads use ``[id]`` in the
+    title. A ``.temp`` remux is the finished video when ffmpeg never renamed it.
+    A file in the channel folder beats an older copy already under ``Season XX``.
+    """
+    import re
 
-    def _scan(root: Path, *, recursive: bool) -> Path | None:
-        if not root.exists():
-            return None
-        try:
-            iterator = root.rglob("*") if recursive else root.iterdir()
-            for path in iterator:
-                if path.is_file() and is_media_file(path) and any(n in path.name for n in needles):
-                    return path
-        except OSError:
-            return None
-        return None
+    from .rename import is_complete_media_file, is_media_file
 
+    season_dir = re.compile(r"Season \d{2}")
+    hits: list[Path] = []
+    temps: list[Path] = []
     seen: set[Path] = set()
     for root in prefer_dirs or []:
-        key = root.resolve() if root.exists() else root
-        if key in seen:
+        if not root.exists():
             continue
-        seen.add(key)
-        hit = _scan(root, recursive=False) or _scan(root, recursive=True)
-        if hit:
-            return hit
-    return None
+        try:
+            root_key = root.resolve()
+        except OSError:
+            root_key = root
+        if root_key in seen:
+            continue
+        seen.add(root_key)
+        try:
+            iterator = root.rglob("*")
+        except OSError:
+            continue
+        for path in iterator:
+            try:
+                if not path.is_file() or not _id_in_name(path.name, video_id):
+                    continue
+                key = path.resolve()
+            except OSError:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            if is_complete_media_file(path):
+                hits.append(path)
+            elif is_media_file(path) and path.stem.lower().endswith((".temp", ".uncut")):
+                temps.append(path)
+    if not hits:
+        hits = temps
+    if not hits:
+        return None
+
+    def _rank(path: Path) -> tuple[int, float]:
+        in_season = any(season_dir.fullmatch(part) for part in path.parts)
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (int(in_season), -mtime)
+
+    hits.sort(key=_rank)
+    return hits[0]
 
 
 def recover_interrupted_downloads() -> dict:
@@ -80,24 +139,17 @@ def recover_interrupted_downloads() -> dict:
             if video.file_path and Path(video.file_path).exists():
                 existing = Path(video.file_path)
             if existing is None:
-                prefer: list[Path] = []
                 source = video.source or db.get(MonitoredSource, video.source_id)
-                if source:
-                    from . import rename
-
-                    root = (
-                        Path(get_config().music_library_root)
-                        if (source.media_type or "video").strip().lower() == "audio"
-                        else Path(get_config().library_root)
-                    )
-                    show = rename.show_folder_name(source)
-                    prefer.append(root / show)
-                    season = rename.season_number_for(source)
-                    prefer.append(root / show / f"Season {season:02d}")
-                    folder = (source.folder_name or "").strip()
-                    if folder and folder != show:
-                        prefer.append(root / folder)
-                existing = _find_downloaded_file(video.video_id, prefer_dirs=prefer)
+                root = (
+                    Path(get_config().music_library_root)
+                    if source is not None
+                    and (source.media_type or "video").strip().lower() == "audio"
+                    else Path(get_config().library_root)
+                )
+                existing = _find_downloaded_file(
+                    video.video_id,
+                    prefer_dirs=_prefer_dirs(root, source, video.video_id),
+                )
             if existing is not None:
                 video.status = VideoStatus.DOWNLOADED.value
                 video.file_path = str(existing)
@@ -550,6 +602,7 @@ def process_next_download() -> bool:
             subtitle_langs=cfg.subtitle_langs,
             auto_subtitles=cfg.auto_subtitles,
             sponsorblock_mark_categories=sb_mark,
+            video_id=video_id,
         )
 
         db = SessionLocal()
@@ -581,19 +634,10 @@ def process_next_download() -> bool:
             # yt-dlp can exit 0 without printing a filepath — recover or fail cleanly
             resolved: Path | None = Path(file_path) if file_path else None
             if resolved is None or not resolved.exists():
-                prefer: list[Path] = []
-                if source:
-                    from . import rename
-
-                    show = rename.show_folder_name(source)
-                    prefer.append(library_root / show)
-                    prefer.append(
-                        library_root / show / f"Season {rename.season_number_for(source):02d}"
-                    )
-                    folder = (source.folder_name or "").strip()
-                    if folder and folder != show:
-                        prefer.append(library_root / folder)
-                resolved = _find_downloaded_file(video_id, prefer_dirs=prefer)
+                resolved = _find_downloaded_file(
+                    video_id,
+                    prefer_dirs=_prefer_dirs(library_root, source, video_id),
+                )
             if resolved is None or not resolved.exists():
                 job.status = "failed"
                 job.finished_at = datetime.utcnow()
@@ -735,6 +779,12 @@ def process_next_download() -> bool:
                 pass
         return True
     finally:
+        try:
+            from . import incoming
+
+            incoming.sweep_configured_libraries()
+        except Exception:
+            pass
         if db is not None:
             try:
                 db.close()

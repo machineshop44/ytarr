@@ -26,6 +26,7 @@ export function LibraryPage({ defaultStatus = "wanted" }: LibraryPageProps) {
     setStatus(next);
     if (next === "failed") navigate("/wanted/failed", { replace: true });
     else if (next === "cutoff") navigate("/wanted/cutoff", { replace: true });
+    else if (next === "ignored") navigate("/wanted/ignored", { replace: true });
     else navigate("/wanted", { replace: true });
   };
 
@@ -103,13 +104,17 @@ export function LibraryPage({ defaultStatus = "wanted" }: LibraryPageProps) {
               ? "Cutoff Unmet"
               : status === "failed"
                 ? "Failed"
-                : "Wanted"}
+                : status === "ignored"
+                  ? "Ignored"
+                  : "Wanted"}
           </h1>
           <p>
             {status === "cutoff"
               ? "Quality-upgrade requeues — change a series Quality to bump downloaded episodes here."
               : status === "failed"
                 ? "Downloads that failed — retry or ignore."
+                : status === "ignored"
+                  ? "Ignored episodes. Retry puts them back on the download queue."
               : "Wanted / failed videos — Sonarr Wanted for YouTube. Identity is the video id, not the title."}
           </p>
         </div>
@@ -117,6 +122,76 @@ export function LibraryPage({ defaultStatus = "wanted" }: LibraryPageProps) {
           <button className="btn" type="button" disabled={busyAll} onClick={() => void searchAll()}>
             Process queue
           </button>
+          {status === "failed" && videos.length > 0 && (
+            <button
+              className="btn btn-primary"
+              type="button"
+              disabled={busyAll}
+              title="Put every failed episode back on the download queue"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Add all failed episodes back to the download queue?\n\nThey will download again. Ignored episodes are left alone.",
+                  )
+                ) {
+                  return;
+                }
+                setBusyAll(true);
+                setError(null);
+                setMessage(null);
+                void api
+                  .retryFailedVideos()
+                  .then(async (r) => {
+                    await api.processQueue().catch(() => undefined);
+                    await load();
+                    setMessage(
+                      r.downloads_paused
+                        ? `Moved ${r.retried} failed episode(s) to Wanted. Downloads are paused — resume them in Activity.`
+                        : `Queued ${r.queued} of ${r.retried} failed episode(s).`,
+                    );
+                  })
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setBusyAll(false));
+              }}
+            >
+              Retry all failed
+            </button>
+          )}
+          {status === "ignored" && videos.length > 0 && (
+            <button
+              className="btn btn-primary"
+              type="button"
+              disabled={busyAll}
+              title="Put every ignored episode back on the download queue"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Add all ignored episodes back to the download queue?\n\nThey will download again.",
+                  )
+                ) {
+                  return;
+                }
+                setBusyAll(true);
+                setError(null);
+                setMessage(null);
+                void api
+                  .retryIgnoredVideos()
+                  .then(async (r) => {
+                    await api.processQueue().catch(() => undefined);
+                    await load();
+                    setMessage(
+                      r.downloads_paused
+                        ? `Moved ${r.retried} ignored episode(s) to Wanted. Downloads are paused — resume them in Activity.`
+                        : `Queued ${r.queued} of ${r.retried} ignored episode(s).`,
+                    );
+                  })
+                  .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+                  .finally(() => setBusyAll(false));
+              }}
+            >
+              Retry all ignored
+            </button>
+          )}
           {(status === "wanted" || status === "cutoff") && videos.length > 0 && (
             <button
               className="btn btn-ghost"

@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useState } from "react";
 import {
+  Link,
   NavLink,
   Navigate,
   Route,
@@ -8,7 +9,6 @@ import {
   useNavigate,
 } from "react-router-dom";
 import { DashboardPage } from "./pages/DashboardPage";
-import { SourcesPage } from "./pages/SourcesPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { ActivityPage } from "./pages/ActivityPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -18,6 +18,7 @@ import { SystemPage } from "./pages/SystemPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { LoginPage } from "./pages/LoginPage";
 import { CalendarPage } from "./pages/CalendarPage";
+import { StatisticsPage } from "./pages/StatisticsPage";
 import { ManualImportPage } from "./pages/ManualImportPage";
 import { TagsPage } from "./pages/TagsPage";
 import { api, clearApiKey, type Dashboard } from "./api";
@@ -29,7 +30,6 @@ import {
   IconDashboard,
   IconDiscover,
   IconSettings,
-  IconSources,
   IconSystem,
   IconWanted,
 } from "./icons";
@@ -49,6 +49,8 @@ export default function App() {
   const [needsLogin, setNeedsLogin] = useState(false);
   const [authUser, setAuthUser] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
+  const [passwordWarning, setPasswordWarning] = useState<string | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -56,6 +58,52 @@ export default function App() {
     setTheme(next);
     applyTheme(next);
   };
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNavOpen(false);
+    };
+    const onResize = () => {
+      if (window.innerWidth > 1100) setNavOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+      document.body.style.overflow = previous;
+    };
+  }, [navOpen]);
+
+  useEffect(() => {
+    if (needsLogin || authChecking) return;
+    let alive = true;
+    const load = () => {
+      void api
+        .health()
+        .then((health) => {
+          if (!alive) return;
+          const hit = (health.warnings || []).find((warning) =>
+            /default home-stack password/i.test(warning),
+          );
+          setPasswordWarning(hit || null);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [needsLogin, authChecking]);
 
   useEffect(() => {
     let alive = true;
@@ -129,16 +177,8 @@ export default function App() {
       : null;
 
   const path = location.pathname;
-  const libraryOpen =
-    path === "/" ||
-    path.startsWith("/add") ||
-    path.startsWith("/sources") ||
-    path.startsWith("/channel") ||
-    path.startsWith("/import");
-  const discoverOpen = path.startsWith("/discover");
-  const activityOpen = path.startsWith("/activity");
+  const seriesActive = path === "/" || path.startsWith("/channel");
   const wantedOpen = path.startsWith("/wanted");
-  const calendarOpen = path.startsWith("/calendar");
   const settingsOpen = path.startsWith("/settings");
   const systemOpen = path.startsWith("/system");
 
@@ -186,81 +226,107 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <BrandMark size={40} />
+      <header className="topbar">
+        <button
+          type="button"
+          className={`nav-toggle${navOpen ? " is-open" : ""}`}
+          aria-label={navOpen ? "Close menu" : "Open menu"}
+          aria-expanded={navOpen}
+          aria-controls="app-nav"
+          onClick={() => setNavOpen((open) => !open)}
+        >
+          <span className="nav-toggle-bars" />
+        </button>
+        <Link to="/" className="brand">
+          <BrandMark size={28} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">YouTube Arr · v0.1.6.34</div>
+            <div className="brand-sub">v0.1.6.45</div>
           </div>
+        </Link>
+        <form className="topbar-search" onSubmit={onSearch}>
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search"
+            aria-label="Search YouTube to add"
+          />
+        </form>
+        <div className="topbar-actions">
+          <div className="theme-switch" role="group" aria-label="Color theme">
+            <button
+              type="button"
+              className={theme === "forest" ? "active" : undefined}
+              onClick={() => onThemeChange("forest")}
+            >
+              Forest
+            </button>
+            <button
+              type="button"
+              className={theme === "youtube" ? "active" : undefined}
+              onClick={() => onThemeChange("youtube")}
+            >
+              YouTube
+            </button>
+            <button
+              type="button"
+              className={theme === "teal" ? "active" : undefined}
+              onClick={() => onThemeChange("teal")}
+            >
+              Teal
+            </button>
+          </div>
+          {authUser && <span className="topbar-user">{authUser}</span>}
+          <button className="btn btn-ghost" type="button" onClick={() => void onLogout()}>
+            Log out
+          </button>
         </div>
-        <nav className="nav">
-          <NavLink to="/" end className={navClass}>
+      </header>
+      {passwordWarning && (
+        <div className="security-banner" role="status">
+          <span>{passwordWarning}</span>
+          <Link to="/settings/general">Change password</Link>
+        </div>
+      )}
+      {navOpen && (
+        <button type="button" className="nav-backdrop" aria-label="Close menu" onClick={() => setNavOpen(false)} />
+      )}
+      <div className="app-frame">
+      <aside id="app-nav" className={`sidebar${navOpen ? " is-open" : ""}`}>
+        <nav className="nav" onClick={() => setNavOpen(false)}>
+          <div className="nav-section">Media</div>
+          <NavLink to="/" className={() => (seriesActive ? "active" : undefined)}>
             <span className="nav-icon">
               <IconDashboard />
             </span>
-            <span>Library</span>
+            <span>Series</span>
           </NavLink>
-          {libraryOpen && (
-            <>
-              <NavLink to="/add" className={childClass}>
-                <span className="nav-icon">
-                  <IconAdd />
-                </span>
-                <span>Add New</span>
-              </NavLink>
-              <NavLink to="/sources" className={childClass}>
-                <span className="nav-icon">
-                  <IconSources />
-                </span>
-                <span>Sources</span>
-              </NavLink>
-              <NavLink to="/import" className={childClass}>
-                <span>Manual Import</span>
-              </NavLink>
-            </>
-          )}
-
+          <NavLink to="/add" className={navClass}>
+            <span className="nav-icon">
+              <IconAdd />
+            </span>
+            <span>Add New</span>
+          </NavLink>
+          <NavLink to="/import" className={navClass}>
+            <span className="nav-icon" aria-hidden="true" />
+            <span>Library Import</span>
+          </NavLink>
+          <NavLink to="/calendar" className={navClass}>
+            <span className="nav-icon">
+              <IconActivity />
+            </span>
+            <span>Calendar</span>
+          </NavLink>
+          <NavLink to="/statistics" className={navClass}>
+            <span className="nav-icon" aria-hidden="true" />
+            <span>Statistics</span>
+          </NavLink>
           <NavLink to="/discover" className={navClass}>
             <span className="nav-icon">
               <IconDiscover />
             </span>
             <span>Discover</span>
           </NavLink>
-          {discoverOpen && (
-            <NavLink to="/discover" end className={childClass}>
-              <span>Similar</span>
-            </NavLink>
-          )}
-
-          <NavLink to="/activity/queue" className={() => (activityOpen ? "active" : undefined)}>
-            <span className="nav-icon">
-              <IconActivity />
-            </span>
-            <span>Activity</span>
-            {queueBadge != null && <span className="nav-badge nav-badge-info">{queueBadge}</span>}
-          </NavLink>
-          {activityOpen && (
-            <>
-              <NavLink to="/activity/queue" className={childClass}>
-                <span>Queue</span>
-              </NavLink>
-              <NavLink to="/activity/history" className={childClass}>
-                <span>History</span>
-              </NavLink>
-              <NavLink to="/activity/blocklist" className={childClass}>
-                <span>Blocklist</span>
-              </NavLink>
-            </>
-          )}
-
-          <NavLink to="/calendar" className={() => (calendarOpen ? "active" : undefined)}>
-            <span className="nav-icon">
-              <IconActivity />
-            </span>
-            <span>Calendar</span>
-          </NavLink>
-
           <NavLink to="/wanted" className={navClass}>
             <span className="nav-icon">
               <IconWanted />
@@ -279,8 +345,28 @@ export default function App() {
               <NavLink to="/wanted/failed" className={childClass}>
                 <span>Failed</span>
               </NavLink>
+              <NavLink to="/wanted/ignored" className={childClass}>
+                <span>Ignored</span>
+              </NavLink>
             </>
           )}
+
+          <div className="nav-section">Activity</div>
+          <NavLink to="/activity/queue" className={navClass}>
+            <span className="nav-icon">
+              <IconActivity />
+            </span>
+            <span>Queue</span>
+            {queueBadge != null && <span className="nav-badge nav-badge-info">{queueBadge}</span>}
+          </NavLink>
+          <NavLink to="/activity/history" className={navClass}>
+            <span className="nav-icon" aria-hidden="true" />
+            <span>History</span>
+          </NavLink>
+          <NavLink to="/activity/blocklist" className={navClass}>
+            <span className="nav-icon" aria-hidden="true" />
+            <span>Blocklist</span>
+          </NavLink>
 
           <NavLink to="/settings/mediamanagement" className={() => (settingsOpen ? "active" : undefined)}>
             <span className="nav-icon">
@@ -347,53 +433,51 @@ export default function App() {
           )}
         </nav>
         <div className="sidebar-footer">
-          <div className="theme-switch" role="group" aria-label="Color theme">
-            <button
-              type="button"
-              className={theme === "forest" ? "active" : undefined}
-              onClick={() => onThemeChange("forest")}
-              title="Forest green (Lidarr-like)"
-            >
-              Forest
-            </button>
-            <button
-              type="button"
-              className={theme === "youtube" ? "active" : undefined}
-              onClick={() => onThemeChange("youtube")}
-              title="YouTube red"
-            >
-              YouTube
+          <div className="sidebar-tools">
+            <div className="theme-switch" role="group" aria-label="Color theme">
+              <button
+                type="button"
+                className={theme === "forest" ? "active" : undefined}
+                onClick={() => onThemeChange("forest")}
+              >
+                Forest
+              </button>
+              <button
+                type="button"
+                className={theme === "youtube" ? "active" : undefined}
+                onClick={() => onThemeChange("youtube")}
+              >
+                YouTube
+              </button>
+              <button
+                type="button"
+                className={theme === "teal" ? "active" : undefined}
+                onClick={() => onThemeChange("teal")}
+              >
+                Teal
+              </button>
+            </div>
+            {authUser && <div className="muted sidebar-user">{authUser}</div>}
+            <button className="btn" type="button" onClick={() => void onLogout()}>
+              Log out
             </button>
           </div>
-          {authUser && <div className="muted sidebar-user">{authUser}</div>}
-          <button className="btn btn-ghost" type="button" onClick={() => void onLogout()}>
-            Log out
-          </button>
+          <div className="muted sidebar-user">ytarr v0.1.6.45</div>
         </div>
       </aside>
-
-      <div className="app-body">
-        <header className="topbar">
-          <form className="topbar-search" onSubmit={onSearch}>
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search channel or Artist - Song"
-              aria-label="Search YouTube to add"
-            />
-          </form>
-        </header>
         <main className="main">
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/channel/:sourceId" element={<ChannelDetailPage key={location.pathname} />} />
             <Route path="/add" element={<AddNewPage />} />
             <Route path="/discover" element={<DiscoverPage />} />
-            <Route path="/sources" element={<SourcesPage />} />
+            <Route path="/sources" element={<Navigate to="/" replace />} />
+            <Route path="/statistics" element={<StatisticsPage />} />
             <Route path="/rename" element={<Navigate to="/" replace />} />
             <Route path="/wanted" element={<LibraryPage defaultStatus="wanted" />} />
             <Route path="/wanted/cutoff" element={<LibraryPage defaultStatus="cutoff" />} />
             <Route path="/wanted/failed" element={<LibraryPage defaultStatus="failed" />} />
+            <Route path="/wanted/ignored" element={<LibraryPage defaultStatus="ignored" />} />
             <Route path="/library" element={<Navigate to="/wanted" replace />} />
             <Route path="/activity" element={<Navigate to="/activity/queue" replace />} />
             <Route path="/activity/queue" element={<ActivityPage tab="queue" />} />
