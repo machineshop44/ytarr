@@ -67,6 +67,10 @@ _MEMBERS_TITLE_RE = re.compile(
     r"(\bmembers?\s*[-–—]?\s*only\b|\bmember(?:s)?\s+exclusive\b|\[members?\]|\(members?\s*only\))",
     re.I,
 )
+_PRIVATE_OR_DELETED_TITLE_RE = re.compile(
+    r"^\[?\s*(private video|deleted video)\s*\]?$",
+    re.I,
+)
 
 
 def _is_undownloadable(item: dict[str, Any]) -> bool:
@@ -77,6 +81,8 @@ def _is_undownloadable(item: dict[str, Any]) -> bool:
     title = str(item.get("title") or "")
     if _MEMBERS_TITLE_RE.search(title):
         return True
+    if _PRIVATE_OR_DELETED_TITLE_RE.match(title.strip()):
+        return True
     # Some flat dumps put badges in a list of strings / dicts
     badges = item.get("badges") or item.get("availability_badges") or []
     if isinstance(badges, list):
@@ -84,6 +90,19 @@ def _is_undownloadable(item: dict[str, Any]) -> bool:
         if "member" in blob or "premium" in blob or "subscriber" in blob:
             return True
     return False
+
+
+def _entry_display_title(item: dict[str, Any], video_id: str) -> str:
+    """Readable catalog title — never leave private stubs as Untitled."""
+    raw = str(item.get("title") or item.get("fulltitle") or "").strip()
+    availability = str(item.get("availability") or "").strip().lower()
+    if _PRIVATE_OR_DELETED_TITLE_RE.match(raw) or availability == "private":
+        return f"Private video [{video_id}]"
+    if availability in {"unavailable"} or raw.lower() in {"[deleted video]", "deleted video"}:
+        return f"Deleted video [{video_id}]"
+    if raw and raw.lower() != "untitled":
+        return raw
+    return f"Unavailable video [{video_id}]"
 
 
 @dataclass
@@ -400,6 +419,42 @@ def _enrich_ytdlp_error(msg: str) -> str:
         return (
             "Failed to read browser cookies (locked DB / DPAPI / App-Bound). "
             + _BROWSER_COOKIES_GUIDANCE
+        )
+    low = text.lower()
+    if any(
+        s in low
+        for s in ("age-restricted", "confirm your age", "inappropriate for some users")
+    ):
+        return (
+            "Age-restricted — sign in required. "
+            "Add a Netscape cookies.txt in Settings → Download Clients "
+            "(prefer cookies.txt over Chrome/Edge on Windows), then Retry."
+        )
+    if any(
+        s in low
+        for s in (
+            "live event will begin",
+            "premiere will begin",
+            "this live event",
+            "is offline",
+        )
+    ):
+        return (
+            "Live event / premiere — cannot download yet. "
+            "Ignore for now, or Retry after the stream finishes and YouTube has a normal video."
+        )
+    if "private video" in low:
+        return (
+            "Private video — cannot download. "
+            "YouTube will not provide this file without owner access."
+        )
+    if "has been removed" in low or (
+        "video unavailable" in low
+        and any(s in low for s in ("removed", "deleted", "terminated", "private"))
+    ):
+        return (
+            "Removed / unavailable on YouTube — cannot download. "
+            "Safe to Ignore; this file will not process."
         )
     return text
 
@@ -1283,7 +1338,7 @@ def list_entries(
         entries.append(
             PlaylistEntry(
                 video_id=str(vid),
-                title=str(item.get("title") or "Untitled"),
+                title=_entry_display_title(item, str(vid)),
                 published_at=_parse_upload_date(
                     item.get("upload_date")
                     or item.get("release_date")

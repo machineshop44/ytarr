@@ -962,6 +962,13 @@ def list_videos(
     q = q.order_by(Video.published_at.desc(), Video.id.desc())
     q = q.limit(max(1, min(int(limit or 2000), 5000)))
     rows = q.all()
+    dirty = False
+    for v in rows:
+        if downloader.clarify_blocked_video_row(v):
+            db.add(v)
+            dirty = True
+    if dirty:
+        db.commit()
     out: list[VideoOut] = []
     for v in rows:
         item = VideoOut.model_validate(v)
