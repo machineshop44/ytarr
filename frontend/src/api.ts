@@ -422,10 +422,6 @@ export const api = {
       mtime: string | null;
       cookies_from_browser: string | null;
     }>("/api/settings/youtube-cookies", { method: "DELETE" }),
-  openYoutubeSignInGuide: () =>
-    request<{ ok: boolean; url: string }>("/api/settings/youtube-cookies/open-guide", {
-      method: "POST",
-    }),
   sources: () => request<Source[]>("/api/sources"),
   source: (id: number) => request<Source>(`/api/sources/${id}`),
   search: (q: string, kind: "channel" | "playlist" | "video" = "channel", limit = 12) => {

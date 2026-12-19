@@ -564,12 +564,12 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 placeholder="tools/ffmpeg/ffmpeg.exe (bundled)"
               />
             </div>
-            <h3 style={{ marginTop: "0.5rem" }}>YouTube sign-in</h3>
+            <h3 style={{ marginTop: "0.5rem" }}>YouTube cookies</h3>
             <p className="muted" style={{ marginTop: 0 }}>
-              Google does not allow apps like ytarr to use a normal YouTube OAuth login.
-              Sign in once in your browser, export a cookies.txt, then upload it here.
-              ytarr stores it under its data folder and stops using Chrome/Edge cookie
-              reading (that usually fails on Windows).
+              ytarr cannot sign into Google by itself (YouTube blocks that for downloaders).
+              When age-gated or members videos fail, export a Netscape cookies.txt from a
+              browser already signed into YouTube, then upload it here. ytarr stores the file
+              in its data folder — nothing opens a browser on this PC.
             </p>
             <div
               className="field"
@@ -583,9 +583,9 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
               <p style={{ margin: "0 0 0.5rem" }}>
                 Status:{" "}
                 {ytCookies?.signed_in ? (
-                  <span style={{ color: "var(--ok, #3d9a5f)" }}>Signed in</span>
+                  <span style={{ color: "var(--ok, #3d9a5f)" }}>Cookies on file</span>
                 ) : (
-                  <span className="muted">Not signed in</span>
+                  <span className="muted">No cookies file</span>
                 )}
                 {ytCookies?.signed_in && ytCookies.mtime ? (
                   <span className="muted" style={{ marginLeft: "0.5rem", fontSize: "0.82rem" }}>
@@ -598,27 +598,13 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 className="muted"
                 style={{ margin: "0 0 0.75rem", paddingLeft: "1.2rem", fontSize: "0.85rem" }}
               >
-                <li>Open a private/incognito window and sign into YouTube.</li>
+                <li>In your own browser (already signed into YouTube), install a cookies export extension such as &quot;Get cookies.txt LOCALLY&quot;.</li>
                 <li>
-                  Install a cookies export extension (e.g. &quot;Get cookies.txt LOCALLY&quot;
-                  or cookieZ) and export <span className="mono">youtube.com</span>.
+                  Export cookies for <span className="mono">youtube.com</span>.
                 </li>
-                <li>Upload or paste that file below.</li>
+                <li>Upload or paste that file below. Leave Off for normal public channels.</li>
               </ol>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={busy}
-                  onClick={() => {
-                    window.open("https://www.youtube.com/robots.txt", "_blank", "noopener,noreferrer");
-                    setMessage(
-                      "Opened youtube.com/robots.txt — sign in there, then export cookies.",
-                    );
-                  }}
-                >
-                  Open YouTube (for export)
-                </button>
                 <label className="btn" style={{ cursor: busy ? "default" : "pointer" }}>
                   Upload cookies.txt
                   <input
@@ -640,7 +626,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                           ytdlp_cookies_from_browser: "",
                         }));
                         setYtPaste("");
-                        setMessage("YouTube cookies saved — signed in for age-gated / members videos.");
+                        setMessage("YouTube cookies saved.");
                       });
                     }}
                   />
@@ -651,7 +637,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                     className="btn btn-danger"
                     disabled={busy}
                     onClick={() => {
-                      if (!window.confirm("Clear YouTube sign-in cookies from ytarr?")) return;
+                      if (!window.confirm("Clear YouTube cookies from ytarr?")) return;
                       runBusy(async () => {
                         const st = await api.clearYoutubeCookies();
                         setYtCookies(st);
@@ -663,7 +649,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                       });
                     }}
                   >
-                    Sign out
+                    Clear cookies
                   </button>
                 ) : null}
               </div>
@@ -693,7 +679,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                       ytdlp_cookies_from_browser: "",
                     }));
                     setYtPaste("");
-                    setMessage("YouTube cookies saved — signed in for age-gated / members videos.");
+                    setMessage("YouTube cookies saved.");
                   })
                 }
               >

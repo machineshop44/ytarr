@@ -449,11 +449,6 @@ def delete_youtube_cookies() -> YouTubeCookiesStatus:
     return YouTubeCookiesStatus(**youtube_cookies.clear_cookies())
 
 
-@router.post("/settings/youtube-cookies/open-guide")
-def open_youtube_sign_in_guide() -> dict:
-    return youtube_cookies.open_sign_in_guide()
-
-
 @router.get("/search", response_model=SearchResponse)
 def search_youtube(
     q: str,

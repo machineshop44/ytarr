@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import re
-import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..config import get_config, set_config
 
 COOKIE_FILENAME = "youtube-cookies.txt"
-_GUIDE_URL = "https://www.youtube.com/robots.txt"
 
 
 def cookies_file_path() -> Path:
@@ -94,7 +92,3 @@ def clear_cookies() -> dict:
     return status()
 
 
-def open_sign_in_guide() -> dict:
-    """Open robots.txt in the default browser (export cookies from this tab)."""
-    webbrowser.open(_GUIDE_URL)
-    return {"ok": True, "url": _GUIDE_URL}
