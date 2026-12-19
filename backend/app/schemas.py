@@ -184,6 +184,19 @@ class PathMappingOut(BaseModel):
     plex_path: str = ""
 
 
+class YouTubeCookiesStatus(BaseModel):
+    signed_in: bool = False
+    path: str = ""
+    managed_path: str = ""
+    bytes: int = 0
+    mtime: str | None = None
+    cookies_from_browser: str | None = None
+
+
+class YouTubeCookiesIn(BaseModel):
+    content: str
+
+
 class SettingsOut(BaseModel):
     host: str
     port: int

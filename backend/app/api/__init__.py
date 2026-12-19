@@ -47,6 +47,8 @@ from ..schemas import (
     SearchResponse,
     SettingsOut,
     SettingsUpdate,
+    YouTubeCookiesIn,
+    YouTubeCookiesStatus,
     SourceCreate,
     SourceOut,
     SourceUpdate,
@@ -55,7 +57,7 @@ from ..schemas import (
     VideoOut,
 )
 from ..services import discover, downloader, monitor, rename, scheduler
-from ..services import ytdlp
+from ..services import youtube_cookies, ytdlp
 from .. import auth as auth_mod
 
 router = APIRouter(prefix="/api")
@@ -427,6 +429,29 @@ def regenerate_settings_api_key() -> SettingsOut:
     """Issue a new API key (invalidates the previous one for hubs)."""
     updated = regenerate_api_key()
     return _settings_out(updated)
+
+
+@router.get("/settings/youtube-cookies", response_model=YouTubeCookiesStatus)
+def get_youtube_cookies_status() -> YouTubeCookiesStatus:
+    return YouTubeCookiesStatus(**youtube_cookies.status())
+
+
+@router.post("/settings/youtube-cookies", response_model=YouTubeCookiesStatus)
+def save_youtube_cookies(body: YouTubeCookiesIn) -> YouTubeCookiesStatus:
+    try:
+        return YouTubeCookiesStatus(**youtube_cookies.save_cookies_text(body.content))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/settings/youtube-cookies", response_model=YouTubeCookiesStatus)
+def delete_youtube_cookies() -> YouTubeCookiesStatus:
+    return YouTubeCookiesStatus(**youtube_cookies.clear_cookies())
+
+
+@router.post("/settings/youtube-cookies/open-guide")
+def open_youtube_sign_in_guide() -> dict:
+    return youtube_cookies.open_sign_in_guide()
 
 
 @router.get("/search", response_model=SearchResponse)
@@ -962,16 +987,15 @@ def list_videos(
     q = q.order_by(Video.published_at.desc(), Video.id.desc())
     q = q.limit(max(1, min(int(limit or 2000), 5000)))
     rows = q.all()
-    dirty = False
-    for v in rows:
-        if downloader.clarify_blocked_video_row(v):
-            db.add(v)
-            dirty = True
-    if dirty:
-        db.commit()
     out: list[VideoOut] = []
     for v in rows:
         item = VideoOut.model_validate(v)
+        # Display-only: do not commit label rewrites on GET (audit 0.1.6.47).
+        title, err = downloader.blocked_row_display(v)
+        if title:
+            item.title = title
+        if err is not None:
+            item.error = err
         item.source_title = v.source.title if v.source else None
         out.append(item)
     return out

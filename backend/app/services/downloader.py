@@ -340,8 +340,8 @@ def _user_facing_download_error(msg: str) -> str:
     if _is_age_restricted_error(text):
         return (
             "Age-restricted — sign in required. "
-            "Add a Netscape cookies.txt in Settings → Download Clients "
-            "(prefer cookies.txt over Chrome/Edge on Windows), then Retry."
+            "Use Settings → Download Clients → YouTube sign-in "
+            "(upload cookies.txt), then Retry."
         )
     if _is_live_event_error(text):
         return (
@@ -361,30 +361,36 @@ def _user_facing_download_error(msg: str) -> str:
     return text
 
 
-def clarify_blocked_video_row(video) -> bool:
-    """Rewrite Untitled private stubs and long yt-dlp errors in place. Returns True if changed."""
-    changed = False
+def blocked_row_display(video) -> tuple[str | None, str | None]:
+    """Return (title, error) for UI — does not mutate the ORM row."""
     err = (getattr(video, "error", None) or "").strip()
-    clarified = _user_facing_download_error(err) if err else ""
-    if clarified and clarified != err:
-        video.error = clarified
-        changed = True
+    clarified = _user_facing_download_error(err) if err else err
     title = (getattr(video, "title", None) or "").strip()
     vid = (getattr(video, "video_id", None) or "").strip() or "?"
-    err_l = (video.error or err).lower()
+    err_l = (clarified or err).lower()
+    out_title = title or None
     if (not title or title.lower() == "untitled") and vid:
         if "private video" in err_l:
-            video.title = f"Private video [{vid}]"
-            changed = True
+            out_title = f"Private video [{vid}]"
         elif _is_private_or_removed_error(err_l):
-            video.title = f"Unavailable video [{vid}]"
-            changed = True
+            out_title = f"Unavailable video [{vid}]"
         elif _is_age_restricted_error(err_l):
-            video.title = f"Age-restricted video [{vid}]"
-            changed = True
+            out_title = f"Age-restricted video [{vid}]"
         elif _is_live_event_error(err_l):
-            video.title = f"Live event [{vid}]"
-            changed = True
+            out_title = f"Live event [{vid}]"
+    return out_title, (clarified or None)
+
+
+def clarify_blocked_video_row(video) -> bool:
+    """Persist short Failed/Ignored labels on write paths. Returns True if changed."""
+    new_title, new_err = blocked_row_display(video)
+    changed = False
+    if new_err is not None and new_err != (getattr(video, "error", None) or "").strip():
+        video.error = new_err
+        changed = True
+    if new_title is not None and new_title != (getattr(video, "title", None) or "").strip():
+        video.title = new_title
+        changed = True
     return changed
 
 
@@ -844,8 +850,8 @@ def process_next_download() -> bool:
                     and "dpapi" not in raw.lower()
                 ):
                     err_s = (
-                        f"{err_s} — set cookies in Settings → Download Clients "
-                        "(prefer cookies.txt; Chrome/Edge cookies-from-browser "
+                        f"{err_s} — use Settings → Download Clients → YouTube sign-in "
+                        "(upload cookies.txt; Chrome/Edge cookies-from-browser "
                         "often fails with DPAPI on Windows), then Retry."
                     )
             video.error = err_s

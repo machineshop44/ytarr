@@ -83,7 +83,7 @@ const SECTION_TITLES: Record<SettingsSection, { title: string; blurb: string }> 
   },
   downloadclients: {
     title: "Download Clients",
-    blurb: "Built-in yt-dlp client (no SABnzbd/qBittorrent) — paths and concurrency.",
+    blurb: "Built-in yt-dlp client — YouTube sign-in, paths, and concurrency.",
   },
   connect: {
     title: "Connect",
@@ -116,7 +116,23 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
   } | null>(null);
   const [plexWarnings, setPlexWarnings] = useState<string[] | null>(null);
   const [watchPreview, setWatchPreview] = useState<WatchRulesResult | null>(null);
+  const [ytCookies, setYtCookies] = useState<{
+    signed_in: boolean;
+    path: string;
+    managed_path: string;
+    bytes: number;
+    mtime: string | null;
+    cookies_from_browser: string | null;
+  } | null>(null);
+  const [ytPaste, setYtPaste] = useState("");
+  const [showAdvancedCookies, setShowAdvancedCookies] = useState(false);
   const meta = SECTION_TITLES[section];
+
+  const refreshYtCookies = () =>
+    api
+      .youtubeCookiesStatus()
+      .then(setYtCookies)
+      .catch(() => setYtCookies(null));
 
   useEffect(() => {
     void api
@@ -137,6 +153,9 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
         .plexHealth()
         .then((r) => setPlexWarnings(r.warnings))
         .catch(() => setPlexWarnings(null));
+    }
+    if (section === "downloadclients") {
+      void refreshYtCookies();
     }
   }, [section]);
 
@@ -545,49 +564,200 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 placeholder="tools/ffmpeg/ffmpeg.exe (bundled)"
               />
             </div>
-            <div className="field">
-              <label htmlFor="ytdlp_cookies_path">Cookies file (optional)</label>
-              <input
-                id="ytdlp_cookies_path"
-                value={form.ytdlp_cookies_path || ""}
-                onChange={set("ytdlp_cookies_path")}
-                placeholder="C:\path\to\cookies.txt"
-              />
-              <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
-                Preferred on Windows. Export a Netscape cookies.txt (e.g. extension
-                &quot;Get cookies.txt LOCALLY&quot;) while signed into YouTube. When this
-                file exists, it overrides Cookies from browser.
+            <h3 style={{ marginTop: "0.5rem" }}>YouTube sign-in</h3>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Google does not allow apps like ytarr to use a normal YouTube OAuth login.
+              Sign in once in your browser, export a cookies.txt, then upload it here.
+              ytarr stores it under its data folder and stops using Chrome/Edge cookie
+              reading (that usually fails on Windows).
+            </p>
+            <div
+              className="field"
+              style={{
+                padding: "0.85rem 1rem",
+                border: "1px solid var(--border, #333)",
+                borderRadius: 8,
+                marginBottom: "1rem",
+              }}
+            >
+              <p style={{ margin: "0 0 0.5rem" }}>
+                Status:{" "}
+                {ytCookies?.signed_in ? (
+                  <span style={{ color: "var(--ok, #3d9a5f)" }}>Signed in</span>
+                ) : (
+                  <span className="muted">Not signed in</span>
+                )}
+                {ytCookies?.signed_in && ytCookies.mtime ? (
+                  <span className="muted" style={{ marginLeft: "0.5rem", fontSize: "0.82rem" }}>
+                    ({Math.round(ytCookies.bytes / 1024)} KB ·{" "}
+                    {new Date(ytCookies.mtime).toLocaleString()})
+                  </span>
+                ) : null}
               </p>
-            </div>
-            <div className="field">
-              <label htmlFor="ytdlp_cookies_from_browser">Cookies from browser (optional)</label>
-              <select
-                id="ytdlp_cookies_from_browser"
-                value={form.ytdlp_cookies_from_browser || ""}
-                onChange={set("ytdlp_cookies_from_browser")}
+              <ol
+                className="muted"
+                style={{ margin: "0 0 0.75rem", paddingLeft: "1.2rem", fontSize: "0.85rem" }}
               >
-                <option value="">Off</option>
-                <option value="chrome">Chrome</option>
-                <option value="edge">Edge</option>
-                <option value="firefox">Firefox</option>
-                <option value="brave">Brave</option>
-              </select>
-              {["chrome", "edge", "brave", "chromium"].includes(
-                (form.ytdlp_cookies_from_browser || "").toLowerCase(),
-              ) && !(form.ytdlp_cookies_path || "").trim() ? (
-                <div className="error" style={{ marginTop: "0.5rem" }}>
-                  <strong>{(form.ytdlp_cookies_from_browser || "").toUpperCase()}</strong> while
-                  open often blocks yt-dlp (cannot copy cookie DB). Prefer a cookies.txt file +
-                  Off, or use Firefox. Leave Off unless you need age-restricted / members videos.
-                </div>
-              ) : (
-                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
-                  Leave Off for normal public channels. Use a cookies.txt file when YouTube
-                  blocks downloads; Firefox is the safest browser option if you must use
-                  cookies-from-browser.
+                <li>Open a private/incognito window and sign into YouTube.</li>
+                <li>
+                  Install a cookies export extension (e.g. &quot;Get cookies.txt LOCALLY&quot;
+                  or cookieZ) and export <span className="mono">youtube.com</span>.
+                </li>
+                <li>Upload or paste that file below.</li>
+              </ol>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    window.open("https://www.youtube.com/robots.txt", "_blank", "noopener,noreferrer");
+                    setMessage(
+                      "Opened youtube.com/robots.txt — sign in there, then export cookies.",
+                    );
+                  }}
+                >
+                  Open YouTube (for export)
+                </button>
+                <label className="btn" style={{ cursor: busy ? "default" : "pointer" }}>
+                  Upload cookies.txt
+                  <input
+                    type="file"
+                    accept=".txt,text/plain"
+                    style={{ display: "none" }}
+                    disabled={busy}
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      runBusy(async () => {
+                        const text = await file.text();
+                        const st = await api.saveYoutubeCookies(text);
+                        setYtCookies(st);
+                        setForm((prev) => ({
+                          ...prev,
+                          ytdlp_cookies_path: st.path,
+                          ytdlp_cookies_from_browser: "",
+                        }));
+                        setYtPaste("");
+                        setMessage("YouTube cookies saved — signed in for age-gated / members videos.");
+                      });
+                    }}
+                  />
+                </label>
+                {ytCookies?.signed_in ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busy}
+                    onClick={() => {
+                      if (!window.confirm("Clear YouTube sign-in cookies from ytarr?")) return;
+                      runBusy(async () => {
+                        const st = await api.clearYoutubeCookies();
+                        setYtCookies(st);
+                        setForm((prev) => ({
+                          ...prev,
+                          ytdlp_cookies_path: "",
+                        }));
+                        setMessage("YouTube cookies cleared.");
+                      });
+                    }}
+                  >
+                    Sign out
+                  </button>
+                ) : null}
+              </div>
+              <label htmlFor="yt_cookies_paste" className="muted" style={{ fontSize: "0.82rem" }}>
+                Or paste cookies.txt contents
+              </label>
+              <textarea
+                id="yt_cookies_paste"
+                value={ytPaste}
+                onChange={(e) => setYtPaste(e.target.value)}
+                rows={4}
+                placeholder="# Netscape HTTP Cookie File…"
+                style={{ width: "100%", marginTop: "0.35rem", fontFamily: "ui-monospace, monospace", fontSize: "0.78rem" }}
+              />
+              <button
+                type="button"
+                className="btn"
+                style={{ marginTop: "0.5rem" }}
+                disabled={busy || !ytPaste.trim()}
+                onClick={() =>
+                  runBusy(async () => {
+                    const st = await api.saveYoutubeCookies(ytPaste);
+                    setYtCookies(st);
+                    setForm((prev) => ({
+                      ...prev,
+                      ytdlp_cookies_path: st.path,
+                      ytdlp_cookies_from_browser: "",
+                    }));
+                    setYtPaste("");
+                    setMessage("YouTube cookies saved — signed in for age-gated / members videos.");
+                  })
+                }
+              >
+                Save pasted cookies
+              </button>
+              {ytCookies?.path ? (
+                <p className="muted mono" style={{ margin: "0.65rem 0 0", fontSize: "0.75rem" }}>
+                  {ytCookies.path}
                 </p>
-              )}
+              ) : null}
             </div>
+
+            <button
+              type="button"
+              className="btn"
+              style={{ marginBottom: "0.75rem" }}
+              onClick={() => setShowAdvancedCookies((v) => !v)}
+            >
+              {showAdvancedCookies ? "Hide" : "Show"} advanced cookie paths
+            </button>
+            {showAdvancedCookies ? (
+              <>
+                <div className="field">
+                  <label htmlFor="ytdlp_cookies_path">Cookies file path (optional)</label>
+                  <input
+                    id="ytdlp_cookies_path"
+                    value={form.ytdlp_cookies_path || ""}
+                    onChange={set("ytdlp_cookies_path")}
+                    placeholder="C:\path\to\cookies.txt"
+                  />
+                  <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                    Leave blank after using Upload above — ytarr manages{" "}
+                    <span className="mono">youtube-cookies.txt</span> in the data folder.
+                  </p>
+                </div>
+                <div className="field">
+                  <label htmlFor="ytdlp_cookies_from_browser">Cookies from browser (optional)</label>
+                  <select
+                    id="ytdlp_cookies_from_browser"
+                    value={form.ytdlp_cookies_from_browser || ""}
+                    onChange={set("ytdlp_cookies_from_browser")}
+                  >
+                    <option value="">Off</option>
+                    <option value="firefox">Firefox</option>
+                    <option value="chrome">Chrome</option>
+                    <option value="edge">Edge</option>
+                    <option value="brave">Brave</option>
+                  </select>
+                  {["chrome", "edge", "brave", "chromium"].includes(
+                    (form.ytdlp_cookies_from_browser || "").toLowerCase(),
+                  ) && !(form.ytdlp_cookies_path || "").trim() ? (
+                    <div className="error" style={{ marginTop: "0.5rem" }}>
+                      <strong>{(form.ytdlp_cookies_from_browser || "").toUpperCase()}</strong> while
+                      open often blocks yt-dlp. Prefer YouTube sign-in upload above, or Firefox.
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                      Prefer the upload above. Firefox is the only browser option that usually
+                      works on Windows if you skip the cookies file.
+                    </p>
+                  )}
+                </div>
+              </>
+            ) : null}
             <div className="field grow">
               <label htmlFor="concurrent">Concurrent downloads</label>
               <input

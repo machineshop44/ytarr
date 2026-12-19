@@ -392,6 +392,40 @@ export const api = {
   },
   regenerateApiKey: () =>
     request<Settings>("/api/settings/regenerate-api-key", { method: "POST" }),
+  youtubeCookiesStatus: () =>
+    request<{
+      signed_in: boolean;
+      path: string;
+      managed_path: string;
+      bytes: number;
+      mtime: string | null;
+      cookies_from_browser: string | null;
+    }>("/api/settings/youtube-cookies"),
+  saveYoutubeCookies: (content: string) =>
+    request<{
+      signed_in: boolean;
+      path: string;
+      managed_path: string;
+      bytes: number;
+      mtime: string | null;
+      cookies_from_browser: string | null;
+    }>("/api/settings/youtube-cookies", {
+      method: "POST",
+      body: JSON.stringify({ content }),
+    }),
+  clearYoutubeCookies: () =>
+    request<{
+      signed_in: boolean;
+      path: string;
+      managed_path: string;
+      bytes: number;
+      mtime: string | null;
+      cookies_from_browser: string | null;
+    }>("/api/settings/youtube-cookies", { method: "DELETE" }),
+  openYoutubeSignInGuide: () =>
+    request<{ ok: boolean; url: string }>("/api/settings/youtube-cookies/open-guide", {
+      method: "POST",
+    }),
   sources: () => request<Source[]>("/api/sources"),
   source: (id: number) => request<Source>(`/api/sources/${id}`),
   search: (q: string, kind: "channel" | "playlist" | "video" = "channel", limit = 12) => {
