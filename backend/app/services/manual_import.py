@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_config
 from ..models import MonitoredSource, Video, VideoStatus
+from . import path_policy
 
 _ID_RE = re.compile(r"\[([A-Za-z0-9_-]{6,20})\]|\(([A-Za-z0-9_-]{6,20})\)")
 
@@ -99,9 +100,7 @@ def import_files(
             continue
         try:
             resolved = path.resolve()
-            if not any(
-                str(resolved).lower().startswith(str(root).lower()) for root in allowed_roots
-            ):
+            if not any(path_policy.is_within(resolved, root) for root in allowed_roots):
                 errors.append(f"{vid}: path outside library roots")
                 skipped += 1
                 continue

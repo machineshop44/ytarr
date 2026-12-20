@@ -194,7 +194,8 @@ class YouTubeCookiesStatus(BaseModel):
 
 
 class YouTubeCookiesIn(BaseModel):
-    content: str
+    # ~2 MB cap; a real youtube.com cookies.txt is a few KB
+    content: str = Field(max_length=2_000_000)
 
 
 class SettingsOut(BaseModel):
@@ -352,6 +353,13 @@ class AuthStatusOut(BaseModel):
     forms_required: bool
     authenticated: bool
     username: str | None = None
+    # Fresh installs only: the random one-time password must be replaced.
+    password_change_required: bool = False
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=10, max_length=256)
 
 
 class SystemStatusOut(BaseModel):

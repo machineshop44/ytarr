@@ -17,6 +17,7 @@ import { ChannelDetailPage } from "./pages/ChannelDetailPage";
 import { SystemPage } from "./pages/SystemPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ChangePasswordPage } from "./pages/ChangePasswordPage";
 import { CalendarPage } from "./pages/CalendarPage";
 import { StatisticsPage } from "./pages/StatisticsPage";
 import { ManualImportPage } from "./pages/ManualImportPage";
@@ -48,6 +49,7 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(true);
   const [needsLogin, setNeedsLogin] = useState(false);
   const [authUser, setAuthUser] = useState<string | null>(null);
+  const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
   const [navOpen, setNavOpen] = useState(false);
   const location = useLocation();
@@ -93,6 +95,7 @@ export default function App() {
         } else {
           setNeedsLogin(false);
           setAuthUser(status.username);
+          setPasswordChangeRequired(Boolean(status.password_change_required));
         }
       } catch {
         // Fail closed when we cannot confirm auth — avoid opening the UI unlocked
@@ -195,7 +198,20 @@ export default function App() {
         onLoggedIn={(username) => {
           setAuthUser(username);
           setNeedsLogin(false);
+          void api
+            .authStatus()
+            .then((s) => setPasswordChangeRequired(Boolean(s.password_change_required)))
+            .catch(() => undefined);
         }}
+      />
+    );
+  }
+
+  if (passwordChangeRequired) {
+    return (
+      <ChangePasswordPage
+        username={authUser}
+        onDone={() => setPasswordChangeRequired(false)}
       />
     );
   }
@@ -217,7 +233,7 @@ export default function App() {
           <BrandMark size={28} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">v0.1.6.49</div>
+            <div className="brand-sub">v0.1.6.50</div>
           </div>
         </Link>
         <form className="topbar-search" onSubmit={onSearch}>
@@ -432,7 +448,7 @@ export default function App() {
               Log out
             </button>
           </div>
-          <div className="muted sidebar-user">ytarr v0.1.6.49</div>
+          <div className="muted sidebar-user">ytarr v0.1.6.50</div>
         </div>
       </aside>
         <main className="main">

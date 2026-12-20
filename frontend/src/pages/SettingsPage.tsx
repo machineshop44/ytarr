@@ -83,7 +83,7 @@ const SECTION_TITLES: Record<SettingsSection, { title: string; blurb: string }> 
   },
   downloadclients: {
     title: "Download Clients",
-    blurb: "Built-in yt-dlp client — YouTube sign-in, paths, and concurrency.",
+    blurb: "Built-in yt-dlp client — YouTube cookies, paths, and concurrency.",
   },
   connect: {
     title: "Connect",

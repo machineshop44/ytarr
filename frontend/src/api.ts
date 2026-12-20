@@ -181,6 +181,7 @@ export type AuthStatus = {
   forms_required: boolean;
   authenticated: boolean;
   username: string | null;
+  password_change_required?: boolean;
 };
 
 export type SystemStatus = {
@@ -366,6 +367,11 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ ok: boolean }>("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
   systemStatus: () => request<SystemStatus>("/api/system/status"),
   systemLogs: (maxBytes = 256000) =>
     request<{ path: string; text: string }>(`/api/system/logs?max_bytes=${maxBytes}`),

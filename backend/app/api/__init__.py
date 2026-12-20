@@ -18,6 +18,7 @@ from ..config import (
     resolve_paths,
     ensure_api_key,
     ensure_auth_credentials,
+    clear_first_run_password_file,
     regenerate_api_key,
 )
 from ..db import get_db
@@ -45,6 +46,7 @@ from ..schemas import (
     WatchRulesOut,
     SearchHitOut,
     SearchResponse,
+    ChangePasswordIn,
     SettingsOut,
     SettingsUpdate,
     YouTubeCookiesIn,
@@ -57,7 +59,7 @@ from ..schemas import (
     VideoOut,
 )
 from ..services import discover, downloader, monitor, rename, scheduler
-from ..services import youtube_cookies, ytdlp
+from ..services import path_policy, youtube_cookies, ytdlp
 from .. import auth as auth_mod
 
 router = APIRouter(prefix="/api")
@@ -159,8 +161,27 @@ def health() -> HealthOut:
     )
 
 
-def _auth_health_warnings(cfg) -> list[str]:
+def _request_is_https(request: Request | None) -> bool:
+    if request is None:
+        return False
+    if request.url.scheme == "https":
+        return True
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https"
+
+
+def _auth_health_warnings(cfg, request: Request | None = None) -> list[str]:
     warnings: list[str] = []
+    if not auth_mod.forms_enabled(cfg):
+        warnings.append(
+            "Forms login is not active — only the API key protects ytarr. "
+            "Set a username and password in Settings → General."
+        )
+    if getattr(cfg, "password_change_required", False):
+        warnings.append(
+            "This install is still using its one-time first-run password. "
+            "Choose a new password (Settings → General)."
+        )
     cookies_file = (getattr(cfg, "ytdlp_cookies_path", "") or "").strip()
     browser = (getattr(cfg, "ytdlp_cookies_from_browser", "") or "").strip().lower()
     if browser in {"chrome", "edge", "brave", "chromium"} and not (
@@ -179,7 +200,12 @@ def _auth_health_warnings(cfg) -> list[str]:
             "Listening on all interfaces with authentication disabled — "
             "enable Forms login or API key auth, or bind to 127.0.0.1."
         )
-    # Shared home-stack forms password (machineshop44) is intentional across Arr apps.
+    if host in {"0.0.0.0", "::", "[::]"} and not _request_is_https(request):
+        warnings.append(
+            "ytarr listens on all interfaces over plain HTTP, so the login, session and API key "
+            "are not encrypted on the network. Keep port 8199 off the internet or reach it "
+            "through a VPN or an HTTPS reverse proxy."
+        )
     from ..services import ytdlp as ytdlp_svc
 
     if not ytdlp_svc._js_runtime_args():
@@ -234,7 +260,29 @@ def auth_status(request: Request) -> AuthStatusOut:
         authenticated=bool(user)
         or (not auth_mod.forms_enabled(cfg) and not getattr(cfg, "api_auth_required", True)),
         username=user,
+        password_change_required=bool(user) and bool(getattr(cfg, "password_change_required", False)),
     )
+
+
+@router.post("/auth/change-password")
+def change_password(body: ChangePasswordIn, request: Request) -> dict:
+    """Replace the password. Requires a signed-in session and the current password."""
+    cfg = ensure_auth_credentials(get_config())
+    if not auth_mod.session_username(request):
+        raise HTTPException(status_code=401, detail="Sign in first")
+    client = (request.client.host if request.client else "") or "unknown"
+    if auth_mod.login_is_locked(client):
+        raise HTTPException(status_code=429, detail="Too many failed attempts — try again later")
+    if not auth_mod.verify_password(body.current_password, cfg.password_hash):
+        auth_mod.record_login_failure(client)
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=400, detail="Choose a different password")
+    cfg.password_hash = auth_mod.hash_password(body.new_password)
+    cfg.password_change_required = False
+    updated = set_config(cfg)
+    clear_first_run_password_file(updated)
+    return {"ok": True}
 
 
 @router.post("/login", response_model=LoginOut)
@@ -280,12 +328,12 @@ def system_status() -> SystemStatusOut:
 
 
 @router.get("/system/health", response_model=HealthOut)
-def system_health() -> HealthOut:
+def system_health(request: Request) -> HealthOut:
     """Authenticated health with library paths, bind, and security warnings."""
     cfg = get_config()
     ok, version, err = ytdlp.get_version()
     bind = get_listen_bind()
-    warnings = _auth_health_warnings(cfg)
+    warnings = _auth_health_warnings(cfg, request)
     status = "ok" if ok and not warnings else ("degraded" if not ok else "ok")
     if warnings and ok:
         status = "warning"
@@ -407,16 +455,62 @@ def update_settings(body: SettingsUpdate) -> SettingsOut:
     data = cfg.model_dump()
     payload = body.model_dump(exclude_unset=True)
     new_password = payload.pop("password", None)
+    # Executables / cookie file are validated; values already saved are grandfathered
+    # so an upgrade can never break a running install.
+    try:
+        if "ytdlp_path" in payload and payload["ytdlp_path"] is not None:
+            payload["ytdlp_path"] = path_policy.validate_ytdlp_path(
+                payload["ytdlp_path"], cfg.ytdlp_path
+            )
+        if "ffmpeg_path" in payload and payload["ffmpeg_path"] is not None:
+            payload["ffmpeg_path"] = path_policy.validate_ffmpeg_path(
+                payload["ffmpeg_path"], cfg.ffmpeg_path
+            )
+        if "ytdlp_cookies_path" in payload and payload["ytdlp_cookies_path"] is not None:
+            payload["ytdlp_cookies_path"] = path_policy.validate_cookies_path(
+                payload["ytdlp_cookies_path"],
+                cfg.ytdlp_cookies_path,
+                str(youtube_cookies.cookies_file_path()),
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    changed_exec = [
+        k
+        for k in ("ytdlp_path", "ffmpeg_path", "ytdlp_cookies_path")
+        if k in payload
+        and payload[k] is not None
+        and (payload[k] or "").strip() != (getattr(cfg, k, "") or "").strip()
+    ]
     for key, value in payload.items():
-        if value is not None and key not in {"api_key", "password_hash"}:
+        if value is not None and key not in {
+            "api_key",
+            "password_hash",
+            "password_change_required",
+        }:
             data[key] = value
     data["api_key"] = cfg.api_key
     data["password_hash"] = cfg.password_hash
+    data["password_change_required"] = cfg.password_change_required
+    password_changed = False
     if new_password is not None and str(new_password).strip():
         data["password_hash"] = auth_mod.hash_password(str(new_password).strip())
+        data["password_change_required"] = False
+        password_changed = True
     if data.get("authentication_method") not in {"none", "forms"}:
         data["authentication_method"] = "forms"
     updated = set_config(resolve_paths(type(cfg)(**data)))
+    if password_changed:
+        clear_first_run_password_file(updated)
+    if changed_exec:
+        try:
+            from ..services import applog
+
+            applog.log_info(
+                "Settings changed: " + ", ".join(changed_exec) + " (values not logged)",
+                source="settings",
+            )
+        except Exception:
+            pass
     try:
         scheduler.reschedule_monitor()
     except Exception:
@@ -923,7 +1017,7 @@ def source_poster(source_id: int, db: Session = Depends(get_db)):
     for path in candidates:
         try:
             resolved = path.resolve()
-            if not str(resolved).lower().startswith(str(root).lower()):
+            if not path_policy.is_within(resolved, root):
                 continue
         except OSError:
             continue
@@ -947,7 +1041,7 @@ def source_fanart(source_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Fanart not found")
     try:
         resolved = Path(path).resolve()
-        if not str(resolved).lower().startswith(str(root).lower()):
+        if not path_policy.is_within(resolved, root):
             raise HTTPException(status_code=404, detail="Fanart not found")
     except OSError as exc:
         raise HTTPException(status_code=404, detail="Fanart not found") from exc

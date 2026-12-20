@@ -73,6 +73,8 @@ Look for the green play icon near the clock (Windows may hide it under the ^ ove
 
 Port **8199** is ytarr’s default (avoids Readarr’s 8787 and other *arr ports). The API binds **`0.0.0.0` by default** so LAN clients and a WAN port-forward (e.g. `67.x:8199` → Plex PC) can reach it — same idea as Arrs Hub. Opt into localhost-only with `host: 127.0.0.1` in `config.yaml` (restart after change).
 
+**Security.** ytarr speaks plain HTTP, so the login, session cookie and API key are not encrypted on the network. Prefer a VPN (WireGuard/Tailscale) or an HTTPS reverse proxy over exposing 8199 directly to the internet; System shows a warning while it listens on all interfaces over HTTP. A fresh install gets a random one-time password in `data\FIRST-RUN-PASSWORD.txt` and asks you to choose your own at first sign-in; existing installs keep their saved login untouched.
+
 ### 3. Frontend (dev)
 
 In a second terminal:

@@ -136,6 +136,9 @@ class AppConfig(BaseModel):
     username: str = ""
     # pbkdf2_sha256$rounds$salt$hash — never store plaintext
     password_hash: str = ""
+    # True only on a fresh install that was given a random one-time password.
+    # Existing installs (password_hash already set) never get this flag.
+    password_change_required: bool = False
 
     @field_validator("host", mode="before")
     @classmethod
@@ -277,8 +280,44 @@ def ensure_api_key(cfg: AppConfig | None = None) -> AppConfig:
     return set_config(cfg)
 
 
+FIRST_RUN_PASSWORD_FILE = "FIRST-RUN-PASSWORD.txt"
+
+
+def first_run_password_path(cfg: AppConfig | None = None) -> Path:
+    cfg = cfg or get_config()
+    return Path(cfg.data_dir) / FIRST_RUN_PASSWORD_FILE
+
+
+def clear_first_run_password_file(cfg: AppConfig | None = None) -> None:
+    try:
+        first_run_password_path(cfg).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _write_first_run_password(cfg: AppConfig, username: str, password: str) -> None:
+    path = first_run_password_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "ytarr first-run login (delete after you change it)\n"
+        f"username: {username}\n"
+        f"password: {password}\n"
+        "ytarr asks you to choose a new password at first sign-in.\n",
+        encoding="utf-8",
+    )
+    from .services.path_policy import restrict_to_owner
+
+    restrict_to_owner(path)
+
+
 def ensure_auth_credentials(cfg: AppConfig | None = None) -> AppConfig:
-    """Ensure Forms auth exists — seed from the user's other *arr credentials once."""
+    """Ensure Forms auth exists.
+
+    Existing installs (a password_hash is already saved) are never modified.
+    A fresh install with no password gets a random one-time password written to
+    ``data_dir/FIRST-RUN-PASSWORD.txt``; nothing is hardcoded and the plaintext
+    is never logged.
+    """
     from .auth import hash_password
 
     cfg = ensure_api_key(cfg or get_config())
@@ -291,13 +330,23 @@ def ensure_auth_credentials(cfg: AppConfig | None = None) -> AppConfig:
     else:
         cfg.authentication_method = method
 
-    if not (cfg.username or "").strip():
-        cfg.username = "machineshop44"
-        changed = True
     if not (cfg.password_hash or "").strip():
-        # Same credentials as Sonarr/Radarr/Lidarr/Readarr on the home stack
-        cfg.password_hash = hash_password("Winter123")
+        if not (cfg.username or "").strip():
+            cfg.username = "admin"
+        password = secrets.token_urlsafe(18)
+        cfg.password_hash = hash_password(password)
+        cfg.password_change_required = True
+        _write_first_run_password(cfg, cfg.username, password)
         changed = True
+        try:
+            from .services import applog
+
+            applog.log_info(
+                f"First run: a one-time login was written to {first_run_password_path(cfg)}",
+                source="auth",
+            )
+        except Exception:  # noqa: BLE001
+            pass
     if changed:
         return set_config(cfg)
     return cfg
