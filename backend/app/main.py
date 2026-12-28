@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,6 +18,13 @@ from .paths import project_root, resource_path
 from .services.applog import setup_app_logging
 from .services.scheduler import start_scheduler, stop_scheduler
 from .version import app_version
+from .web_security import (
+    CORS_HEADERS,
+    CORS_METHODS,
+    SecurityHeadersMiddleware,
+    content_security_policy,
+    cors_origin_regex,
+)
 
 
 @asynccontextmanager
@@ -123,15 +131,26 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="ytarr", version=app_version(), lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+def _cors_extra_origins() -> list[str]:
+    try:
+        return list(getattr(get_config(), "cors_allowed_origins", None) or [])
+    except Exception:  # noqa: BLE001
+        return []
+
+
+# Allowlist (same origin needs no CORS): localhost, Capacitor WebView, private LAN,
+# plus Settings -> cors_allowed_origins. Changes apply after a restart.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=cors_origin_regex(_cors_extra_origins()),
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=CORS_METHODS,
+    allow_headers=CORS_HEADERS,
 )
 # Auth after CORS so preflight succeeds; middleware stack is LIFO
 app.add_middleware(ApiKeyMiddleware)
+# Outermost: security headers on every response (including 401s and preflights)
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(api_router)
 
 
@@ -139,7 +158,8 @@ def _docs_allowed(request: Request) -> bool:
     """OpenAPI UI only for localhost or authenticated Forms/API-key sessions."""
     from . import auth as auth_mod
 
-    host = (request.client.host if request.client else "") or ""
+    # Real client (not a local reverse proxy) so "localhost" cannot be spoofed via a proxy.
+    host = auth_mod.client_ip(request)
     if host in {"127.0.0.1", "::1", "localhost"}:
         return True
     cfg = get_config()
@@ -180,7 +200,7 @@ PROJECT_ROOT = project_root()
 FRONTEND_DIST = resource_path("frontend", "dist")
 
 
-def _inject_bootstrap(html: str, request: Request | None = None) -> str:
+def _inject_bootstrap(html: str, request: Request | None = None, nonce: str = "") -> str:
     """Embed bootstrap for the SPA. API key only when Forms session (or no Forms)."""
     from . import auth as auth_mod
 
@@ -199,17 +219,29 @@ def _inject_bootstrap(html: str, request: Request | None = None) -> str:
         "username": cfg.username if authenticated else "",
         "port": cfg.port,
     }
-    script = "<script>window.__YTARR__=" + json.dumps(bootstrap) + ";</script>"
+    # "<" escaped so no config value can ever close the script element early.
+    payload = json.dumps(bootstrap).replace("<", "\\u003c")
+    nonce_attr = f' nonce="{nonce}"' if nonce else ""
+    script = f"<script{nonce_attr}>window.__YTARR__=" + payload + ";</script>"
     if "</head>" in html:
         return html.replace("</head>", script + "</head>", 1)
     return script + html
+
+
+def _html_with_csp(html: str, request: Request | None) -> HTMLResponse:
+    """SPA shell: the bootstrap script is allowed by a per-response CSP nonce."""
+    nonce = secrets.token_urlsafe(16)
+    resp = HTMLResponse(_inject_bootstrap(html, request, nonce))
+    resp.headers["Content-Security-Policy"] = content_security_policy(nonce)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _spa_index(request: Request | None = None) -> HTMLResponse | dict:
     index = FRONTEND_DIST / "index.html"
     if index.exists():
         html = index.read_text(encoding="utf-8")
-        return HTMLResponse(_inject_bootstrap(html, request))
+        return _html_with_csp(html, request)
     return {
         "name": "ytarr",
         "message": "API is running. Build the frontend (npm run build) or open /docs",
@@ -234,7 +266,7 @@ def spa_fallback(full_path: str, request: Request):
     index = FRONTEND_DIST / "index.html"
     if index.exists():
         html = index.read_text(encoding="utf-8")
-        return HTMLResponse(_inject_bootstrap(html, request))
+        return _html_with_csp(html, request)
     raise HTTPException(status_code=404, detail="Frontend not built")
 
 

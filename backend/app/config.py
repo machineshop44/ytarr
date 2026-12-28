@@ -139,6 +139,10 @@ class AppConfig(BaseModel):
     # True only on a fresh install that was given a random one-time password.
     # Existing installs (password_hash already set) never get this flag.
     password_change_required: bool = False
+    # Reverse-proxy addresses whose X-Forwarded-For is believed (for login lockout / docs gate).
+    trusted_proxies: list[str] = Field(default_factory=lambda: ["127.0.0.1", "::1"])
+    # Extra browser origins allowed to call the API cross-origin (localhost/LAN/Capacitor built in).
+    cors_allowed_origins: list[str] = Field(default_factory=list)
 
     @field_validator("host", mode="before")
     @classmethod

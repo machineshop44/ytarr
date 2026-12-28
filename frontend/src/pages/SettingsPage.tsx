@@ -63,6 +63,8 @@ const empty: Settings = {
   authentication_method: "forms",
   username: "",
   has_password: false,
+  trusted_proxies: ["127.0.0.1", "::1"],
+  cors_allowed_origins: [],
 };
 
 export type SettingsSection =
@@ -1257,6 +1259,41 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                   </small>
                 </span>
               </label>
+              <div className="field" style={{ marginTop: "0.75rem" }}>
+                <label htmlFor="trusted_proxies">Trusted reverse proxies</label>
+                <input
+                  id="trusted_proxies"
+                  className="mono"
+                  value={(form.trusted_proxies || []).join(",")}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, trusted_proxies: e.target.value.split(",").map((s) => s.trim()) }))
+                  }
+                  placeholder="127.0.0.1,::1"
+                />
+                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                  Only these addresses may set <span className="mono">X-Forwarded-For</span> (used for
+                  login lockout). Leave the default unless a proxy on another machine fronts ytarr.
+                </p>
+              </div>
+              <div className="field">
+                <label htmlFor="cors_allowed_origins">Extra allowed web origins (CORS)</label>
+                <input
+                  id="cors_allowed_origins"
+                  className="mono"
+                  value={(form.cors_allowed_origins || []).join(",")}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      cors_allowed_origins: e.target.value.split(",").map((s) => s.trim()),
+                    }))
+                  }
+                  placeholder="https://hub.example.com"
+                />
+                <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                  localhost, your LAN and the Arrs Hub mobile app are always allowed. Add other browser
+                  origins here (restart ytarr to apply).
+                </p>
+              </div>
             </div>
 
             <div className="row">

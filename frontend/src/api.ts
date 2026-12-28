@@ -170,6 +170,8 @@ export type Settings = {
   authentication_method: "none" | "forms";
   username: string;
   has_password: boolean;
+  trusted_proxies?: string[];
+  cors_allowed_origins?: string[];
   config_path?: string;
   listen_host?: string | null;
   listen_port?: number | null;

@@ -256,6 +256,8 @@ class SettingsOut(BaseModel):
     username: str = ""
     # password never returned — use has_password
     has_password: bool = False
+    trusted_proxies: list[str] = []
+    cors_allowed_origins: list[str] = []
     # Bind diagnostics (listen_* = socket opened at process start)
     config_path: str = ""
     listen_host: str | None = None
@@ -264,6 +266,8 @@ class SettingsOut(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
+    trusted_proxies: list[str] | None = Field(default=None, max_length=32)
+    cors_allowed_origins: list[str] | None = Field(default=None, max_length=64)
     library_root: str | None = None
     music_library_root: str | None = None
     ytdlp_path: str | None = None

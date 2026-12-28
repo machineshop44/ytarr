@@ -268,11 +268,17 @@ def auth_status(request: Request) -> AuthStatusOut:
 def change_password(body: ChangePasswordIn, request: Request) -> dict:
     """Replace the password. Requires a signed-in session and the current password."""
     cfg = ensure_auth_credentials(get_config())
-    if not auth_mod.session_username(request):
+    session_user = auth_mod.session_username(request)
+    if not session_user:
         raise HTTPException(status_code=401, detail="Sign in first")
-    client = (request.client.host if request.client else "") or "unknown"
-    if auth_mod.login_is_locked(client):
-        raise HTTPException(status_code=429, detail="Too many failed attempts — try again later")
+    client = auth_mod.login_key(auth_mod.client_ip(request, cfg), session_user)
+    wait = auth_mod.login_retry_after(client)
+    if wait:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts — try again in {wait}s",
+            headers={"Retry-After": str(wait)},
+        )
     if not auth_mod.verify_password(body.current_password, cfg.password_hash):
         auth_mod.record_login_failure(client)
         raise HTTPException(status_code=400, detail="Current password is incorrect")
@@ -290,13 +296,15 @@ def login(body: LoginIn, response: Response, request: Request) -> LoginOut:
     cfg = ensure_auth_credentials(get_config())
     if not auth_mod.forms_enabled(cfg):
         raise HTTPException(status_code=400, detail="Forms authentication is disabled")
-    client = (request.client.host if request.client else "") or "unknown"
-    if auth_mod.login_is_locked(client):
+    user = (body.username or "").strip()
+    client = auth_mod.login_key(auth_mod.client_ip(request, cfg), user)
+    wait = auth_mod.login_retry_after(client)
+    if wait:
         raise HTTPException(
             status_code=429,
-            detail="Too many failed login attempts — try again in a few minutes",
+            detail=f"Too many failed login attempts — try again in {wait}s",
+            headers={"Retry-After": str(wait)},
         )
-    user = (body.username or "").strip()
     if user != (cfg.username or "").strip() or not auth_mod.verify_password(
         body.password or "", cfg.password_hash
     ):
@@ -472,6 +480,35 @@ def update_settings(body: SettingsUpdate) -> SettingsOut:
                 cfg.ytdlp_cookies_path,
                 str(youtube_cookies.cookies_file_path()),
             )
+        if payload.get("trusted_proxies") is not None:
+            import ipaddress
+
+            cleaned: list[str] = []
+            for item in payload["trusted_proxies"]:
+                item = str(item).strip()
+                if not item:
+                    continue
+                try:
+                    ipaddress.ip_network(item, strict=False)
+                except ValueError as exc:
+                    raise ValueError(f"Trusted proxy '{item[:60]}' is not an IP address or CIDR") from exc
+                cleaned.append(item)
+            payload["trusted_proxies"] = cleaned
+        if payload.get("cors_allowed_origins") is not None:
+            from ..web_security import normalize_origin
+
+            origins: list[str] = []
+            for item in payload["cors_allowed_origins"]:
+                item = str(item).strip()
+                if not item:
+                    continue
+                norm = normalize_origin(item)
+                if not norm:
+                    raise ValueError(
+                        f"Origin '{item[:60]}' must look like https://host[:port] (no path)"
+                    )
+                origins.append(norm)
+            payload["cors_allowed_origins"] = origins
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     changed_exec = [
