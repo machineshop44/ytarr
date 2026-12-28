@@ -233,7 +233,7 @@ export default function App() {
           <BrandMark size={28} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">v0.1.6.51</div>
+            <div className="brand-sub">v0.1.6.52</div>
           </div>
         </Link>
         <form className="topbar-search" onSubmit={onSearch}>
@@ -448,7 +448,7 @@ export default function App() {
               Log out
             </button>
           </div>
-          <div className="muted sidebar-user">ytarr v0.1.6.51</div>
+          <div className="muted sidebar-user">ytarr v0.1.6.52</div>
         </div>
       </aside>
         <main className="main">

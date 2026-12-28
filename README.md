@@ -75,6 +75,8 @@ Port **8199** is ytarr’s default (avoids Readarr’s 8787 and other *arr ports
 
 **Security.** ytarr speaks plain HTTP, so the login, session cookie and API key are not encrypted on the network. Prefer a VPN (WireGuard/Tailscale) or an HTTPS reverse proxy over exposing 8199 directly to the internet; System shows a warning while it listens on all interfaces over HTTP. A fresh install gets a random one-time password in `data\FIRST-RUN-PASSWORD.txt` and asks you to choose your own at first sign-in; existing installs keep their saved login untouched.
 
+**Tool updates.** The normal `yt-dlp -U` path is checked by yt-dlp itself. If that fails, ytarr downloads the official binary and installs it only when it matches yt-dlp’s published `SHA2-256SUMS`. ffmpeg is pinned to a dated BtbN release and installed only when the zip matches the SHA-256 recorded in this release. The previous `yt-dlp` binary and `tools/ffmpeg` folder are kept for rollback. A checksum from the same GitHub release catches a corrupted or swapped download; it does not protect against a compromised upstream release.
+
 ### 3. Frontend (dev)
 
 In a second terminal:

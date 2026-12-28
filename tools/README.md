@@ -21,6 +21,8 @@ From the ytarr root:
 .\scripts\fetch-ffmpeg.ps1
 ```
 
+The script downloads a dated BtbN release and refuses the zip if the SHA-256 does not match. The previous `tools/ffmpeg` folder is kept as `tools/ffmpeg.prev`.
+
 ### Option B — manual
 
 1. Download a Windows ffmpeg build (essentials or full).
