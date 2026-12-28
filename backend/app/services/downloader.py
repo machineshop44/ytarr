@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config, set_config
 from ..db import SessionLocal
 from ..models import DownloadJob, MonitoredSource, Video, VideoStatus
-from . import quality, ytdlp
+from . import quality, short_skip, ytdlp
 
 
 _lock = threading.RLock()
@@ -553,6 +553,36 @@ def process_next_download() -> bool:
 
         source = db.get(MonitoredSource, video.source_id)
         media_type = (source.media_type if source else "video") or "video"
+        duration = video.duration
+        if (
+            duration is None
+            and short_skip.skip_enabled(cfg)
+            and media_type.strip().lower() != "audio"
+        ):
+            info = ytdlp.fetch_video_info(video.video_id)
+            if info and info.duration:
+                duration = info.duration
+                video.duration = duration
+        if short_skip.is_short_video(duration, media_type=media_type, cfg=cfg):
+            reason = short_skip.skip_reason(duration, cfg)
+            video.status = VideoStatus.IGNORED.value
+            video.error = reason
+            job.status = "cancelled"
+            job.finished_at = datetime.utcnow()
+            job.error = reason
+            db.add(video)
+            db.add(job)
+            db.commit()
+            try:
+                from . import applog
+
+                applog.log_info(
+                    f"Skipped short video {video.video_id} ({duration}s)",
+                    source="downloader",
+                )
+            except Exception:
+                pass
+            return True
         extract_audio = media_type.strip().lower() == "audio"
         if extract_audio:
             library_root = Path(cfg.music_library_root)

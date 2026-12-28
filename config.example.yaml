@@ -61,6 +61,9 @@ write_nfo: false               # Jellyfin/Kodi episode + tvshow .nfo (Plex ignor
 music_album_folders: false     # Artist / Album / Title.ext
 poll_interval_minutes: 30
 concurrent_downloads: 1
+# Skip video uploads shorter than this many seconds (clips / Shorts). Music is never skipped.
+skip_short_videos: true
+min_video_duration_seconds: 120
 nocheck_certificates: false
 # Cut SponsorBlock-marked segments (ffmpeg). Unmarked videos are unchanged.
 sponsorblock_remove: false

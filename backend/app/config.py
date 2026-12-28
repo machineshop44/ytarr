@@ -93,6 +93,10 @@ class AppConfig(BaseModel):
     music_output_template: str = DEFAULT_MUSIC_OUTPUT_TEMPLATE
     poll_interval_minutes: int = 30
     concurrent_downloads: int = 1
+    # Skip video uploads shorter than min_video_duration_seconds (clips / Shorts).
+    # Music sources are never skipped. Default on.
+    skip_short_videos: bool = True
+    min_video_duration_seconds: int = 120
     # When True, worker will not start new downloads (Activity pause / disk-full)
     downloads_paused: bool = False
     # Prefer real HTTPS certificate verification. Only enable nocheck on broken

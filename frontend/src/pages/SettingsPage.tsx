@@ -37,6 +37,8 @@ const empty: Settings = {
   music_output_template: "",
   poll_interval_minutes: 30,
   concurrent_downloads: 1,
+  skip_short_videos: true,
+  min_video_duration_seconds: 120,
   downloads_paused: false,
   nocheck_certificates: false,
   sponsorblock_remove: false,
@@ -288,6 +290,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
           key === "port" ||
           key === "poll_interval_minutes" ||
           key === "concurrent_downloads" ||
+          key === "min_video_duration_seconds" ||
           key === "plex_refresh_debounce_seconds"
             ? (() => {
                 if (value === "") return prev[key];
@@ -504,6 +507,35 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 <option value="mp4">MP4 (prefers AAC audio)</option>
               </select>
             </div>
+
+            <h3>Short videos</h3>
+            <label className="mode-option" style={{ marginBottom: "0.75rem" }}>
+              <input
+                type="checkbox"
+                checked={form.skip_short_videos !== false}
+                onChange={(e) => setForm((prev) => ({ ...prev, skip_short_videos: e.target.checked }))}
+              />
+              <span>
+                <strong>Skip videos shorter than the minimum length</strong>
+                <small>
+                  On by default. Clips and Shorts are marked Ignored and the skip is logged. Music
+                  sources are not affected.
+                </small>
+              </span>
+            </label>
+            {form.skip_short_videos !== false && (
+              <div className="field">
+                <label htmlFor="min_video_duration_seconds">Minimum video length (seconds)</label>
+                <input
+                  id="min_video_duration_seconds"
+                  type="number"
+                  min={1}
+                  max={3600}
+                  value={form.min_video_duration_seconds ?? 120}
+                  onChange={set("min_video_duration_seconds")}
+                />
+              </div>
+            )}
 
             <h3>Music</h3>
             <div className="field">

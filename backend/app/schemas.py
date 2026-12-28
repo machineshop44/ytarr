@@ -228,6 +228,8 @@ class SettingsOut(BaseModel):
     music_output_template: str = ""
     poll_interval_minutes: int
     concurrent_downloads: int
+    skip_short_videos: bool = True
+    min_video_duration_seconds: int = 120
     downloads_paused: bool = False
     nocheck_certificates: bool
     sponsorblock_remove: bool = False
@@ -298,6 +300,8 @@ class SettingsUpdate(BaseModel):
     music_output_template: str | None = None
     poll_interval_minutes: int | None = None
     concurrent_downloads: int | None = None
+    skip_short_videos: bool | None = None
+    min_video_duration_seconds: int | None = Field(default=None, ge=1, le=3600)
     downloads_paused: bool | None = None
     host: str | None = None
     port: int | None = None

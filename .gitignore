@@ -31,6 +31,9 @@ build-pyi.log
 tools/ffmpeg/**
 tools/yt-dlp
 tools/yt-dlp.exe
+tools/yt-dlp.exe.prev
+tools/yt-dlp.prev
+tools/ffmpeg.prev/
 !tools/ffmpeg/.gitkeep
 !tools/README.md
 

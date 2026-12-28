@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..db import SessionLocal
 from ..models import DownloadJob, MonitoredSource, Video, VideoStatus
-from . import downloader, ytdlp
+from . import downloader, short_skip, ytdlp
 
 # new  = first sync marks existing as seen; later uploads download
 # all  = first sync queues entire catalog + keep monitoring new
@@ -728,6 +728,15 @@ def _ingest_new_entries(
             status = VideoStatus.SEEN.value
         else:
             status = VideoStatus.WANTED.value
+        skip_short = (
+            twin_copy_path is None
+            and status == VideoStatus.WANTED.value
+            and short_skip.is_short_video(
+                entry.duration, media_type=getattr(source, "media_type", "video") or "video"
+            )
+        )
+        if skip_short:
+            status = VideoStatus.IGNORED.value
         video = Video(
             source_id=source.id,
             video_id=entry.video_id,
@@ -743,6 +752,17 @@ def _ingest_new_entries(
             file_path=file_path,
             status=status,
         )
+        if skip_short:
+            video.error = short_skip.skip_reason(entry.duration)
+            try:
+                from . import applog
+
+                applog.log_info(
+                    f"Skipped short video {entry.video_id} ({entry.duration}s) on {source.title}",
+                    source="monitor",
+                )
+            except Exception:
+                pass
         db.add(video)
         db.flush()
         if twin_copy_path is not None:

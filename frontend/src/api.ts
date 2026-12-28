@@ -145,6 +145,8 @@ export type Settings = {
   music_output_template: string;
   poll_interval_minutes: number;
   concurrent_downloads: number;
+  skip_short_videos?: boolean;
+  min_video_duration_seconds?: number;
   downloads_paused: boolean;
   nocheck_certificates: boolean;
   sponsorblock_remove: boolean;
