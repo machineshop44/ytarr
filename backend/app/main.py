@@ -259,10 +259,23 @@ if (FRONTEND_DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
 
+_FAVICONS = {
+    "favicon.ico": "image/x-icon",
+    "favicon.svg": "image/svg+xml",
+    **{f"favicon-{theme}.png": "image/png" for theme in ("forest", "youtube", "teal", "dark-teal")},
+}
+
+
 @app.get("/{full_path:path}")
 def spa_fallback(full_path: str, request: Request):
     if full_path.startswith(("api/", "docs", "openapi", "redoc")):
         raise HTTPException(status_code=404, detail="Not Found")
+    media_type = _FAVICONS.get(full_path)
+    if media_type:
+        icon = FRONTEND_DIST / full_path
+        if not icon.is_file():
+            raise HTTPException(status_code=404, detail="Not Found")
+        return FileResponse(icon, media_type=media_type, headers={"Cache-Control": "public, max-age=86400"})
     index = FRONTEND_DIST / "index.html"
     if index.exists():
         html = index.read_text(encoding="utf-8")

@@ -23,7 +23,7 @@ import { StatisticsPage } from "./pages/StatisticsPage";
 import { ManualImportPage } from "./pages/ManualImportPage";
 import { TagsPage } from "./pages/TagsPage";
 import { api, clearApiKey, type Dashboard } from "./api";
-import { applyTheme, getStoredTheme, type ThemeId } from "./theme";
+import { applyTheme, THEME_OPTIONS, useTheme } from "./theme";
 import { ActivityIndicator } from "./components/ActivityIndicator";
 import { Toasts } from "./components/Toasts";
 import { APP_TITLE, APP_VERSION_LABEL } from "./version";
@@ -53,15 +53,27 @@ export default function App() {
   const [needsLogin, setNeedsLogin] = useState(false);
   const [authUser, setAuthUser] = useState<string | null>(null);
   const [passwordChangeRequired, setPasswordChangeRequired] = useState(false);
-  const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
+  const theme = useTheme();
   const [navOpen, setNavOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
-  const onThemeChange = (next: ThemeId) => {
-    setTheme(next);
-    applyTheme(next);
-  };
+  const themeSwitch = (
+    <div className="theme-switch" role="group" aria-label="Color theme">
+      {THEME_OPTIONS.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          className={theme === opt.id ? "active" : undefined}
+          aria-pressed={theme === opt.id}
+          title={opt.label}
+          onClick={() => applyTheme(opt.id)}
+        >
+          {opt.short}
+        </button>
+      ))}
+    </div>
+  );
 
   useEffect(() => {
     setNavOpen(false);
@@ -248,29 +260,7 @@ export default function App() {
           />
         </form>
         <div className="topbar-actions">
-          <div className="theme-switch" role="group" aria-label="Color theme">
-            <button
-              type="button"
-              className={theme === "forest" ? "active" : undefined}
-              onClick={() => onThemeChange("forest")}
-            >
-              Forest
-            </button>
-            <button
-              type="button"
-              className={theme === "youtube" ? "active" : undefined}
-              onClick={() => onThemeChange("youtube")}
-            >
-              YouTube
-            </button>
-            <button
-              type="button"
-              className={theme === "teal" ? "active" : undefined}
-              onClick={() => onThemeChange("teal")}
-            >
-              Teal
-            </button>
-          </div>
+          {themeSwitch}
           {authUser && <span className="topbar-user">{authUser}</span>}
           <button className="btn btn-ghost" type="button" onClick={() => void onLogout()}>
             Log out
@@ -425,29 +415,7 @@ export default function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="sidebar-tools">
-            <div className="theme-switch" role="group" aria-label="Color theme">
-              <button
-                type="button"
-                className={theme === "forest" ? "active" : undefined}
-                onClick={() => onThemeChange("forest")}
-              >
-                Forest
-              </button>
-              <button
-                type="button"
-                className={theme === "youtube" ? "active" : undefined}
-                onClick={() => onThemeChange("youtube")}
-              >
-                YouTube
-              </button>
-              <button
-                type="button"
-                className={theme === "teal" ? "active" : undefined}
-                onClick={() => onThemeChange("teal")}
-              >
-                Teal
-              </button>
-            </div>
+            {themeSwitch}
             {authUser && <div className="muted sidebar-user">{authUser}</div>}
             <button className="btn" type="button" onClick={() => void onLogout()}>
               Log out

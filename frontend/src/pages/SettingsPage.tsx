@@ -7,7 +7,7 @@ import {
   DEFAULT_QUALITY_OPTIONS,
   coerceQualityForMedia,
 } from "../qualityOptions";
-import { applyTheme, getStoredTheme, THEME_OPTIONS, type ThemeId } from "../theme";
+import { applyTheme, THEME_OPTIONS, useTheme } from "../theme";
 
 const empty: Settings = {
   host: "0.0.0.0",
@@ -108,7 +108,7 @@ type SettingsPageProps = {
 export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps) {
   const [form, setForm] = useState<Settings>(empty);
   const [newPassword, setNewPassword] = useState("");
-  const [theme, setTheme] = useState<ThemeId>(() => getStoredTheme());
+  const theme = useTheme();
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1199,7 +1199,8 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
             <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
               <h3 style={{ marginTop: 0 }}>Appearance</h3>
               <p className="muted" style={{ marginTop: 0 }}>
-                Forest is the green accent. YouTube uses scarlet. Teal is the light Sonarr header.
+                Forest is the green accent. YouTube uses scarlet. Teal is the light Sonarr header,
+                and Dark Teal is its dark counterpart. The browser tab icon follows the theme.
               </p>
               <div className="theme-option-grid">
                 {THEME_OPTIONS.map((opt) => (
@@ -1207,10 +1208,8 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                     key={opt.id}
                     type="button"
                     className={`theme-option ${theme === opt.id ? "active" : ""}`}
-                    onClick={() => {
-                      setTheme(opt.id);
-                      applyTheme(opt.id);
-                    }}
+                    aria-pressed={theme === opt.id}
+                    onClick={() => applyTheme(opt.id)}
                   >
                     <span className={`theme-swatch ${opt.id}`} aria-hidden />
                     <span>
@@ -1393,8 +1392,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 />
                 <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
                   Use <span className="mono">0.0.0.0</span> so phones / port-forward can reach ytarr.
-                  Changing bind does <strong>not</strong> hot-reload — tray → <strong>Quit</strong>, then
-                  start again. <span className="mono">127.0.0.1</span> is this-PC-only.
+                  Changing bind does <strong>not</strong> hot-reload — tray → <strong>Restart</strong>. <span className="mono">127.0.0.1</span> is this-PC-only.
                 </p>
                 {form.config_path && (
                   <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.78rem" }}>
