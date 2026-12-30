@@ -69,6 +69,10 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--open-ui"; WorkingDir: "{app}";
 ; Stop the tray app before removing files
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExeName} /T"; Flags: runhidden skipifdoesntexist; RunOnceId: "KillYtarrUninstall"
 
+[Registry]
+; Remove the optional tray "Start with Windows" entry on uninstall
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ytarr"; Flags: uninsdeletevalue dontcreatekey
+
 [UninstallDelete]
 ; Only remove empty leftover dirs we created; never force-delete user media/db
 Type: dirifempty; Name: "{app}\data"

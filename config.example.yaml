@@ -64,6 +64,8 @@ concurrent_downloads: 1
 # Skip video uploads shorter than this many seconds (clips / Shorts). Music is never skipped.
 skip_short_videos: true
 min_video_duration_seconds: 120
+# Comma-separated title words that skip automatic video downloads, e.g. "trailer, teaser".
+skip_title_keywords: ""
 nocheck_certificates: false
 # Cut SponsorBlock-marked segments (ffmpeg). Unmarked videos are unchanged.
 sponsorblock_remove: false

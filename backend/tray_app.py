@@ -224,6 +224,93 @@ def _make_icon():
     return img
 
 
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_RUN_VALUE = "ytarr"
+
+
+def _launch_command(*extra: str) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *extra]
+    return [sys.executable, str(Path(__file__).resolve()), *extra]
+
+
+def _startup_command_line() -> str:
+    import subprocess
+
+    return subprocess.list2cmdline(_launch_command("--quiet"))
+
+
+def _startup_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, _RUN_VALUE)
+        return bool(value)
+    except OSError:
+        return False
+
+
+def _set_startup(enabled: bool) -> None:
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if enabled:
+            winreg.SetValueEx(key, _RUN_VALUE, 0, winreg.REG_SZ, _startup_command_line())
+        else:
+            try:
+                winreg.DeleteValue(key, _RUN_VALUE)
+            except FileNotFoundError:
+                pass
+
+
+def _wait_for_previous() -> None:
+    """After Restart, wait until the old process has exited and released the port."""
+    for arg in sys.argv[1:]:
+        if not arg.startswith("--after-pid="):
+            continue
+        try:
+            pid = int(arg.split("=", 1)[1])
+        except ValueError:
+            return
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if handle:
+                kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 20000)
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+        else:
+            time.sleep(3)
+        return
+
+
+def _spawn_replacement() -> None:
+    import subprocess
+
+    cmd = _launch_command("--quiet", f"--after-pid={os.getpid()}")
+    env = dict(os.environ)
+    env.pop("YTARR_OPEN_UI", None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen(  # noqa: S603
+        cmd,
+        cwd=str(PROJECT_ROOT),
+        env=env,
+        creationflags=flags,
+        close_fds=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def _ui_url() -> str:
     from app.config import get_config
 
@@ -240,6 +327,7 @@ def main() -> None:
         return
 
     _boot_log(f"boot {_caller_context()} root={PROJECT_ROOT}")
+    _wait_for_previous()
 
     from app.config import get_config, record_listen_bind, config_file_path
 
@@ -353,6 +441,24 @@ def main() -> None:
         server.should_exit = True
         icon.stop()
 
+    restart_requested = threading.Event()
+
+    def restart_app(icon, item=None) -> None:  # noqa: ARG001
+        _log("restart requested")
+        restart_requested.set()
+        server.should_exit = True
+        icon.stop()
+
+    def toggle_startup(icon, item=None) -> None:  # noqa: ARG001
+        try:
+            enabled = not _startup_enabled()
+            _set_startup(enabled)
+            _log(f"start with Windows set to {enabled}")
+        except OSError:
+            _log("could not change start with Windows:\n" + traceback.format_exc())
+            _notify_user("ytarr", "Could not change the Start with Windows setting.")
+        icon.update_menu()
+
     # No default=True: left-click must not auto-fire Open (avoids click/focus tab storms).
     icon = pystray.Icon(
         name="ytarr",
@@ -361,6 +467,14 @@ def main() -> None:
         menu=pystray.Menu(
             Item("Open ytarr", open_ui_item),
             Item("Activity", open_activity),
+            pystray.Menu.SEPARATOR,
+            Item(
+                "Start with Windows",
+                toggle_startup,
+                checked=lambda _item: _startup_enabled(),
+                visible=sys.platform == "win32",
+            ),
+            Item("Restart", restart_app),
             Item("Quit", quit_app),
         ),
     )
@@ -396,11 +510,18 @@ def main() -> None:
         _open_browser(url, reason="startup")
 
     threading.Thread(target=_watch_open_requests, name="ytarr-open-watch", daemon=True).start()
-    threading.Thread(target=_startup_open, name="ytarr-open-ui", daemon=True).start()
+    if "--quiet" not in sys.argv:
+        threading.Thread(target=_startup_open, name="ytarr-open-ui", daemon=True).start()
     icon.run()
     stop_watch.set()
     server.should_exit = True
     thread.join(timeout=5)
+    if restart_requested.is_set():
+        try:
+            _spawn_replacement()
+        except Exception:
+            _log("restart failed:\n" + traceback.format_exc())
+            _notify_user("ytarr", "ytarr could not restart. Open it again from the Start menu.")
     _log("exited")
 
 

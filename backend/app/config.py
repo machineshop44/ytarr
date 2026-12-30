@@ -97,6 +97,8 @@ class AppConfig(BaseModel):
     # Music sources are never skipped. Default on.
     skip_short_videos: bool = True
     min_video_duration_seconds: int = 120
+    # Comma-separated title words that skip automatic video downloads. Empty = off.
+    skip_title_keywords: str = ""
     # When True, worker will not start new downloads (Activity pause / disk-full)
     downloads_paused: bool = False
     # Prefer real HTTPS certificate verification. Only enable nocheck on broken

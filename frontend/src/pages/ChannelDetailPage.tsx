@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   api,
+  posterKey,
   type DownloadJob,
   type PlaylistEntryPreview,
   type RenameItem,
@@ -18,6 +19,8 @@ import {
   trackIsMonitored,
 } from "../components/AlbumMonitor";
 import { findExistingPlaylist } from "../components/playlistMatch";
+import { PosterPicker } from "../components/PosterPicker";
+import { refreshActivity } from "../components/ActivityIndicator";
 import { MEDIA_TYPE_OPTIONS, coerceQualityForMedia, qualityLabel, qualityOptionsFor } from "../qualityOptions";
 
 type SeriesTab = "episodes" | "history" | "rename";
@@ -64,6 +67,10 @@ export function ChannelDetailPage() {
   const [editQuality, setEditQuality] = useState("");
   const [editMediaType, setEditMediaType] = useState("video");
   const [editTags, setEditTags] = useState("");
+  const [editSkipWords, setEditSkipWords] = useState("");
+  const [editRequireWords, setEditRequireWords] = useState("");
+  const [posterOpen, setPosterOpen] = useState(false);
+  const closePoster = useCallback(() => setPosterOpen(false), []);
   const [editPlex, setEditPlex] = useState({
     naming_mode: "episode" as "episode" | "date",
     video_codec: "",
@@ -439,6 +446,7 @@ export function ChannelDetailPage() {
       async () => {
         if (!source) return;
         await api.checkSource(source.id);
+        refreshActivity();
         await api.refreshArtwork(source.id);
         for (const hit of playlists) {
           const existing = findExistingPlaylist(allSources, hit);
@@ -486,6 +494,8 @@ export function ChannelDetailPage() {
     setEditQuality(coerceQualityForMedia(source.quality || "", source.media_type || "video"));
     setEditMediaType(source.media_type || "video");
     setEditTags(source.tags || "");
+    setEditSkipWords(source.skip_title_keywords || "");
+    setEditRequireWords(source.require_title_keywords || "");
     setEditPlex({
       naming_mode: source.naming_mode || "episode",
       video_codec: source.video_codec || "",
@@ -536,6 +546,8 @@ export function ChannelDetailPage() {
         quality: editQuality,
         media_type: editMediaType,
         tags: editTags,
+        skip_title_keywords: editSkipWords,
+        require_title_keywords: editRequireWords,
         ...(folderEditable ? { folder_name: nextFolder } : {}),
         ...editPlex,
       };
@@ -1067,20 +1079,29 @@ export function ChannelDetailPage() {
       )}
       {message && <div className="success">{message}</div>}
 
+      {posterOpen && <PosterPicker source={source} onChange={setSource} onClose={closePoster} />}
+
       <section
         className="series-hero"
         style={{
-          backgroundImage: `linear-gradient(90deg, rgba(10,16,20,0.92) 0%, rgba(10,16,20,0.72) 45%, rgba(10,16,20,0.55) 100%), url(${api.fanartUrl(source.id, source.fanart_path || source.poster_path || source.id)})`,
+          backgroundImage: `linear-gradient(90deg, rgba(10,16,20,0.92) 0%, rgba(10,16,20,0.72) 45%, rgba(10,16,20,0.55) 100%), url(${api.fanartUrl(source.id, source.fanart_path || posterKey(source))})`,
         }}
       >
         <div className="series-hero-inner">
-          <div className="channel-hero-art">
+          <button
+            type="button"
+            className="channel-hero-art channel-hero-art-button"
+            onClick={() => setPosterOpen(true)}
+            title="Change poster"
+            aria-label="Change poster"
+          >
             {source.poster_path ? (
-              <img src={api.posterUrl(source.id, source.poster_path)} alt="" />
+              <img src={api.posterUrl(source.id, posterKey(source))} alt="" />
             ) : (
               <div className="poster-card-placeholder">No poster</div>
             )}
-          </div>
+            <span className="channel-hero-art-edit">Change poster</span>
+          </button>
           <div className="channel-hero-body">
             <h1 className="series-hero-title">{source.title}</h1>
             <div className="series-hero-meta muted">
@@ -1674,6 +1695,35 @@ export function ChannelDetailPage() {
                   Comma-separated labels for library filters.
                 </p>
               </div>
+              {source.monitor_mode !== "video" && (
+                <>
+                  <div className="field">
+                    <label htmlFor="edit-skip-words">Skip titles containing</label>
+                    <input
+                      id="edit-skip-words"
+                      value={editSkipWords}
+                      onChange={(e) => setEditSkipWords(e.target.value)}
+                      placeholder="trailer, teaser, live stream"
+                    />
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                      Comma-separated words or phrases. Added to the list in Settings → Quality.
+                    </p>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-require-words">Only download titles containing</label>
+                    <input
+                      id="edit-require-words"
+                      value={editRequireWords}
+                      onChange={(e) => setEditRequireWords(e.target.value)}
+                      placeholder="Leave empty to download everything"
+                    />
+                    <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                      A title needs at least one of these. Both rules apply to uploads ytarr finds
+                      automatically. Episodes you pick or retry yourself are still downloaded.
+                    </p>
+                  </div>
+                </>
+              )}
               {editMediaType !== "audio" && (
                 <>
                   <h3 style={{ margin: "1rem 0 0.5rem" }}>YouTube</h3>

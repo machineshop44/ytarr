@@ -1,5 +1,7 @@
 import { type ChangeEvent, type FormEvent, useEffect, useState } from "react";
 import { api, setApiKey, type Settings, type WatchRulesResult } from "../api";
+import { FolderInput } from "../components/FolderPicker";
+import { copyText } from "../components/Toasts";
 import {
   DEFAULT_MUSIC_QUALITY_OPTIONS,
   DEFAULT_QUALITY_OPTIONS,
@@ -130,6 +132,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
   } | null>(null);
   const [ytPaste, setYtPaste] = useState("");
   const [showAdvancedCookies, setShowAdvancedCookies] = useState(false);
+  const [hub, setHub] = useState<{ local: string; network: string[] } | null>(null);
   const meta = SECTION_TITLES[section];
 
   const refreshYtCookies = () =>
@@ -160,6 +163,9 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
     }
     if (section === "downloadclients") {
       void refreshYtCookies();
+    }
+    if (section === "general") {
+      void api.hubAddresses().then(setHub).catch(() => setHub(null));
     }
   }, [section]);
 
@@ -215,14 +221,7 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
     }
   };
 
-  const onCopyKey = async () => {
-    try {
-      await navigator.clipboard.writeText(form.api_key || "");
-      setMessage("API key copied.");
-    } catch {
-      setError("Could not copy — select the key and copy manually.");
-    }
-  };
+  const onCopyKey = () => copyText(form.api_key || "", "API key");
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -257,13 +256,13 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
       if (saved.restart_required) {
         setMessage(
           `Settings saved to ${saved.config_path || "config.yaml"}. ` +
-            `Bind change requires a FULL restart: tray → Quit (or kill the ytarr PID), then start ytarr again. ` +
+            `Bind change requires a restart: tray → Restart. ` +
             `Until then netstat still shows the old listen address ` +
             `(${saved.listen_host ?? "?"}:${saved.listen_port ?? "?"}), not ${saved.host}:${saved.port}.`,
         );
         window.alert(
-          "Bind address / port was saved, but ytarr must fully Quit and restart for LAN/WAN access.\n\n" +
-            "Tray icon → Quit (do not just close the browser tab), then launch ytarr again.\n\n" +
+          "Bind address / port was saved, but ytarr must restart for LAN/WAN access.\n\n" +
+            "Tray icon → Restart (closing the browser tab is not enough).\n\n" +
             `After restart, netstat should show 0.0.0.0:${saved.port} (not 127.0.0.1).`,
         );
       } else {
@@ -318,14 +317,20 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
           <>
             <div className="field">
               <label htmlFor="library_root">Video library root</label>
-              <input id="library_root" value={form.library_root} onChange={set("library_root")} />
+              <FolderInput
+                id="library_root"
+                title="Video library root"
+                value={form.library_root}
+                onChange={(v) => setForm((p) => ({ ...p, library_root: v }))}
+              />
             </div>
             <div className="field">
               <label htmlFor="music_library_root">Music library root</label>
-              <input
+              <FolderInput
                 id="music_library_root"
+                title="Music library root"
                 value={form.music_library_root}
-                onChange={set("music_library_root")}
+                onChange={(v) => setForm((p) => ({ ...p, music_library_root: v }))}
                 placeholder="music"
               />
               <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
@@ -536,6 +541,23 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
                 />
               </div>
             )}
+
+            <h3>Title rules</h3>
+            <div className="field">
+              <label htmlFor="skip_title_keywords">Skip titles containing</label>
+              <input
+                id="skip_title_keywords"
+                value={form.skip_title_keywords ?? ""}
+                onChange={set("skip_title_keywords")}
+                placeholder="trailer, teaser, #shorts"
+              />
+              <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
+                Comma-separated words or phrases, matched as whole words. Matching new uploads are
+                marked Ignored with the reason. Episodes you pick or retry yourself are still
+                downloaded. Music sources are not affected. Each series can add its own rules under
+                Edit.
+              </p>
+            </div>
 
             <h3>Music</h3>
             <div className="field">
@@ -1248,10 +1270,37 @@ export function SettingsPage({ section = "mediamanagement" }: SettingsPageProps)
             <div className="panel" style={{ margin: "0 0 1rem", background: "var(--bg)" }}>
               <h3 style={{ marginTop: 0 }}>Security — API Key</h3>
               <p className="muted" style={{ marginTop: 0 }}>
-                Same idea as Sonarr/Radarr. Paste this into your mobile Arrs hub with host{" "}
-                <span className="mono">http://&lt;this-pc-lan-ip&gt;:{form.port || 8199}</span> and
-                header <span className="mono">X-Api-Key</span>.
+                Same idea as Sonarr/Radarr. Paste this key and one of the addresses below into Arrs
+                Hub. Requests use the <span className="mono">X-Api-Key</span> header.
               </p>
+              {hub && (
+                <div className="hub-addresses">
+                  {[{ url: hub.local, hint: "Arrs Hub on this PC" }, ...hub.network.filter((u) => u !== hub.local).map((url) => ({ url, hint: "Arrs Hub on another device" }))].map(
+                    (a) => (
+                      <div className="hub-address" key={a.url}>
+                        <div>
+                          <div className="muted" style={{ fontSize: "0.8rem" }}>{a.hint}</div>
+                          <span className="mono">{a.url}</span>
+                        </div>
+                        <button
+                          className="btn"
+                          type="button"
+                          aria-label={`Copy ${a.url}`}
+                          onClick={() => void copyText(a.url, "Address")}
+                        >
+                          Copy
+                        </button>
+                      </div>
+                    ),
+                  )}
+                  {hub.network.length === 0 && (
+                    <p className="muted" style={{ margin: 0, fontSize: "0.82rem" }}>
+                      ytarr only listens on this PC. To reach it from another device, set the bind
+                      address to <span className="mono">0.0.0.0</span> and restart ytarr.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="field">
                 <label htmlFor="api_key">API key</label>
                 <input

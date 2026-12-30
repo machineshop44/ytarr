@@ -48,12 +48,15 @@ def _plex_watch_job() -> None:
     try:
         from . import plex_metadata, watch
 
-        plex_metadata.sync_section()
-        db = SessionLocal()
-        try:
-            watch.apply(db, dry_run=False)
-        finally:
-            db.close()
+        from . import activity
+
+        with activity.track("Syncing with Plex"):
+            plex_metadata.sync_section()
+            db = SessionLocal()
+            try:
+                watch.apply(db, dry_run=False)
+            finally:
+                db.close()
     except Exception:
         pass
 

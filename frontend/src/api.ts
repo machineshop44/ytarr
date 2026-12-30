@@ -23,6 +23,10 @@ export type Source = {
   subtitles?: string;
   delete_watched_days?: number;
   keep_last?: number;
+  skip_title_keywords?: string;
+  require_title_keywords?: string;
+  custom_poster?: boolean;
+  poster_version?: number;
   last_checked: string | null;
   initialized: boolean;
   created_at: string;
@@ -110,6 +114,34 @@ export type Dashboard = {
   downloads_paused?: boolean;
 };
 
+export type Activity = {
+  tasks: {
+    id: number;
+    label: string;
+    detail: string;
+    done: number | null;
+    total: number | null;
+    started_at: string;
+  }[];
+  downloads: { id: number; title: string; source_title: string; progress: number }[];
+  queued: number;
+  failed: number;
+  downloads_paused: boolean;
+  last_checked: string | null;
+  next_check: string | null;
+};
+
+export type FolderListing = {
+  path: string;
+  parent: string | null;
+  folders: { name: string; path: string }[];
+  truncated: boolean;
+};
+
+export function posterKey(source: Source): string {
+  return `${source.poster_path || source.id}#${source.poster_version ?? 0}`;
+}
+
 export type PathMapping = {
   host_path: string;
   plex_path: string;
@@ -147,6 +179,7 @@ export type Settings = {
   concurrent_downloads: number;
   skip_short_videos?: boolean;
   min_video_duration_seconds?: number;
+  skip_title_keywords?: string;
   downloads_paused: boolean;
   nocheck_certificates: boolean;
   sponsorblock_remove: boolean;
@@ -361,6 +394,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   dashboard: () => request<Dashboard>("/api/dashboard"),
+  activity: () => request<Activity>("/api/activity"),
+  browseFolders: (path: string) =>
+    request<FolderListing>("/api/settings/browse-folders", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  hubAddresses: () =>
+    request<{ local: string; network: string[] }>("/api/settings/hub-addresses"),
+  uploadPoster: (id: number, file: File) =>
+    request<Source>(`/api/sources/${id}/poster`, {
+      method: "PUT",
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+      body: file,
+    }),
+  choosePoster: (id: number, videoId: string) =>
+    request<Source>(`/api/sources/${id}/poster/choose`, {
+      method: "POST",
+      body: JSON.stringify({ video_id: videoId }),
+    }),
+  resetPoster: (id: number) =>
+    request<Source>(`/api/sources/${id}/poster`, { method: "DELETE" }),
   health: () => request<Health>("/api/system/health"),
   pingHealth: () => request<Health>("/api/health"),
   ping: () => request<{ ok: boolean; app: string }>("/api/ping"),
@@ -509,6 +563,8 @@ export const api = {
       subtitles?: string;
       delete_watched_days?: number;
       keep_last?: number;
+      skip_title_keywords?: string;
+      require_title_keywords?: string;
     },
   ) =>
     request<Source>(`/api/sources/${id}`, { method: "PATCH", body: JSON.stringify(body) }),

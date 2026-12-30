@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, type Source } from "../api";
+import { api, posterKey, type Source } from "../api";
 import { qualityLabel } from "../qualityOptions";
 
 type PosterCardProps = {
@@ -8,13 +8,13 @@ type PosterCardProps = {
   selectMode?: boolean;
   selected?: boolean;
   onToggleSelect?: () => void;
+  onMenu?: (source: Source, x: number, y: number) => void;
 };
 
-export function PosterCard({ source, selectMode, selected, onToggleSelect }: PosterCardProps) {
+export function PosterCard({ source, selectMode, selected, onToggleSelect, onMenu }: PosterCardProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [artState, setArtState] = useState<"loading" | "loaded" | "failed">("loading");
-  const posterBust = source.poster_path || String(source.id);
-  const posterSrc = api.posterUrl(source.id, posterBust);
+  const posterSrc = api.posterUrl(source.id, posterKey(source));
 
   const syncArtState = useCallback((img: HTMLImageElement | null) => {
     if (!img) return;
@@ -121,8 +121,36 @@ export function PosterCard({ source, selectMode, selected, onToggleSelect }: Pos
   }
 
   return (
-    <Link to={`/channel/${source.id}`} className="poster-card">
-      {body}
-    </Link>
+    <div
+      className="poster-card-wrap"
+      onContextMenu={
+        onMenu
+          ? (e) => {
+              if (e.shiftKey) return;
+              e.preventDefault();
+              onMenu(source, e.clientX, e.clientY);
+            }
+          : undefined
+      }
+    >
+      <Link to={`/channel/${source.id}`} className="poster-card">
+        {body}
+      </Link>
+      {onMenu && (
+        <button
+          type="button"
+          className="poster-card-more"
+          aria-label={`More options for ${source.title}`}
+          title="More options"
+          aria-haspopup="menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            onMenu(source, r.left, r.bottom + 4);
+          }}
+        >
+          •••
+        </button>
+      )}
+    </div>
   );
 }

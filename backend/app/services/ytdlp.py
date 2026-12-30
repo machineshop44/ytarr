@@ -681,6 +681,9 @@ def _normalize_yt_image_url(url: str) -> str:
     host_ok = "googleusercontent.com" in u or "ytimg.com" in u
     if not host_ok:
         return u
+    # Video thumbnails such as i.ytimg.com/vi/<id>/hqdefault.jpg break with a size suffix.
+    if "ytimg.com" in u and ("/vi/" in u or "/vi_webp/" in u):
+        return u
     if u.endswith("=s0"):
         return u[:-3] + "=s900-c-k-c0x00ffffff-no-rj"
     # Path segment with no size query (common for channel banners/avatars)

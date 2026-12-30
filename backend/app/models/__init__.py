@@ -59,6 +59,12 @@ class MonitoredSource(Base):
     # Watch rules (0 = off). Deleted episodes become Ignored.
     delete_watched_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     keep_last: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Comma-separated title words that skip / are required for automatic downloads
+    skip_title_keywords: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    require_title_keywords: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # A poster the user picked; artwork refreshes leave it alone
+    custom_poster: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    poster_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_checked: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     initialized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.utcnow)

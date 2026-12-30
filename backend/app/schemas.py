@@ -102,6 +102,16 @@ class SourceUpdate(BaseModel):
     subtitles: str | None = Field(default=None, pattern="^(|on|off)$")
     delete_watched_days: int | None = Field(default=None, ge=0, le=3650)
     keep_last: int | None = Field(default=None, ge=0, le=100000)
+    skip_title_keywords: str | None = Field(default=None, max_length=4000)
+    require_title_keywords: str | None = Field(default=None, max_length=4000)
+
+
+class PosterChoiceIn(BaseModel):
+    video_id: str = Field(pattern=r"^[A-Za-z0-9_-]{11}$")
+
+
+class FolderBrowseIn(BaseModel):
+    path: str = Field(default="", max_length=1024)
 
 
 class SourceOut(BaseModel):
@@ -129,6 +139,10 @@ class SourceOut(BaseModel):
     subtitles: str = ""
     delete_watched_days: int = 0
     keep_last: int = 0
+    skip_title_keywords: str = ""
+    require_title_keywords: str = ""
+    custom_poster: bool = False
+    poster_version: int = 0
     last_checked: datetime | None
     initialized: bool
     created_at: datetime
@@ -230,6 +244,7 @@ class SettingsOut(BaseModel):
     concurrent_downloads: int
     skip_short_videos: bool = True
     min_video_duration_seconds: int = 120
+    skip_title_keywords: str = ""
     downloads_paused: bool = False
     nocheck_certificates: bool
     sponsorblock_remove: bool = False
@@ -302,6 +317,7 @@ class SettingsUpdate(BaseModel):
     concurrent_downloads: int | None = None
     skip_short_videos: bool | None = None
     min_video_duration_seconds: int | None = Field(default=None, ge=1, le=3600)
+    skip_title_keywords: str | None = Field(default=None, max_length=4000)
     downloads_paused: bool | None = None
     host: str | None = None
     port: int | None = None

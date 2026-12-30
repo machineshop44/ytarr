@@ -30,12 +30,14 @@ from ..schemas import (
     DiscoverResponse,
     DiscoverSectionOut,
     DownloadJobOut,
+    FolderBrowseIn,
     HealthOut,
     LoginIn,
     LoginOut,
     PlaylistEntriesResponse,
     PlaylistEntryOut,
     PlexProbeIn,
+    PosterChoiceIn,
     RenameApplyIn,
     RenameApplyOut,
     NamingPreviewOut,
@@ -59,7 +61,7 @@ from ..schemas import (
     VideoOut,
 )
 from ..services import discover, downloader, monitor, rename, scheduler
-from ..services import path_policy, youtube_cookies, ytdlp
+from ..services import activity, folders, images, path_policy, title_rules, youtube_cookies, ytdlp
 from .. import auth as auth_mod
 
 router = APIRouter(prefix="/api")
@@ -128,6 +130,10 @@ def _source_out(
         subtitles=source.subtitles or "",
         delete_watched_days=int(source.delete_watched_days or 0),
         keep_last=int(source.keep_last or 0),
+        skip_title_keywords=source.skip_title_keywords or "",
+        require_title_keywords=source.require_title_keywords or "",
+        custom_poster=bool(source.custom_poster),
+        poster_version=int(source.poster_version or 0),
         last_checked=source.last_checked,
         initialized=source.initialized,
         created_at=source.created_at,
@@ -243,6 +249,47 @@ def dashboard(db: Session = Depends(get_db)) -> DashboardOut:
         ytdlp_version=version,
         downloads_paused=bool(get_config().downloads_paused),
     )
+
+
+@router.get("/activity")
+def current_activity(db: Session = Depends(get_db)) -> dict:
+    """What ytarr is doing right now, for the top-bar activity indicator."""
+    jobs = (
+        db.query(DownloadJob)
+        .options(joinedload(DownloadJob.video).joinedload(Video.source))
+        .filter(DownloadJob.status == "downloading")
+        .order_by(DownloadJob.id.asc())
+        .limit(10)
+        .all()
+    )
+    queued = (
+        db.query(func.count(DownloadJob.id)).filter(DownloadJob.status == "queued").scalar() or 0
+    )
+    failed = (
+        db.query(func.count(Video.id)).filter(Video.status == VideoStatus.FAILED.value).scalar()
+        or 0
+    )
+    last = db.query(func.max(MonitoredSource.last_checked)).scalar()
+    next_check = next(
+        (t["next_run_time"] for t in scheduler.list_tasks() if t["id"] == "monitor"), None
+    )
+    return {
+        "tasks": activity.running(),
+        "downloads": [
+            {
+                "id": j.id,
+                "title": j.video.title if j.video else "",
+                "source_title": j.video.source.title if j.video and j.video.source else "",
+                "progress": float(j.progress or 0),
+            }
+            for j in jobs
+        ],
+        "queued": int(queued),
+        "failed": int(failed),
+        "downloads_paused": bool(get_config().downloads_paused),
+        "last_checked": last.isoformat() + "Z" if last else None,
+        "next_check": next_check,
+    }
 
 
 @router.get("/ping")
@@ -480,6 +527,8 @@ def update_settings(body: SettingsUpdate) -> SettingsOut:
                 cfg.ytdlp_cookies_path,
                 str(youtube_cookies.cookies_file_path()),
             )
+        if payload.get("skip_title_keywords") is not None:
+            payload["skip_title_keywords"] = title_rules.normalize(payload["skip_title_keywords"])
         if payload.get("trusted_proxies") is not None:
             import ipaddress
 
@@ -553,6 +602,53 @@ def update_settings(body: SettingsUpdate) -> SettingsOut:
     except Exception:
         pass
     return _settings_out(updated)
+
+
+@router.post("/settings/browse-folders")
+def browse_folders(body: FolderBrowseIn, request: Request) -> dict:
+    """List folder names on this PC for the library folder picker."""
+    cfg = get_config()
+    if auth_mod.forms_enabled(cfg) and not auth_mod.session_username(request):
+        raise HTTPException(status_code=403, detail="Sign in to ytarr to browse folders")
+    try:
+        return folders.browse(body.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/settings/hub-addresses")
+def hub_addresses() -> dict:
+    """Addresses Arrs Hub can use to reach this ytarr."""
+    import ipaddress
+    import socket
+
+    cfg = get_config()
+    host, port = get_listen_bind() or (cfg.host, cfg.port)
+    host = (host or "127.0.0.1").strip()
+    network: list[str] = []
+    if host in {"0.0.0.0", "::", "[::]"}:
+        local = f"http://127.0.0.1:{port}"
+        found: list[str] = []
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))  # no packet is sent
+                found.append(probe.getsockname()[0])
+        except OSError:
+            pass
+        try:
+            found += [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+        except OSError:
+            pass
+        for ip in dict.fromkeys(found):
+            addr = ipaddress.ip_address(ip)
+            if not (addr.is_loopback or addr.is_link_local or addr.is_unspecified):
+                network.append(f"http://{ip}:{port}")
+    else:
+        shown = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        local = f"http://{shown}:{port}"
+        if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
+            network.append(local)
+    return {"local": local, "network": network[:4]}
 
 
 @router.post("/settings/regenerate-api-key", response_model=SettingsOut)
@@ -864,6 +960,10 @@ def patch_source(
         source.delete_watched_days = body.delete_watched_days
     if body.keep_last is not None:
         source.keep_last = body.keep_last
+    for field in ("skip_title_keywords", "require_title_keywords"):
+        value = getattr(body, field)
+        if value is not None:
+            setattr(source, field, title_rules.normalize(value))
     db.add(source)
     db.commit()
     db.refresh(source)
@@ -1061,6 +1161,80 @@ def source_poster(source_id: int, db: Session = Depends(get_db)):
         if path.is_file():
             return FileResponse(path)
     raise HTTPException(status_code=404, detail="Poster not found")
+
+
+def _apply_custom_poster(db: Session, source: MonitoredSource, data: bytes) -> SourceOut:
+    try:
+        source = monitor.set_custom_poster(db, source, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not save the poster: {exc.strerror or exc}") from exc
+    return _source_out(db, source)
+
+
+@router.put("/sources/{source_id}/poster", response_model=SourceOut)
+async def upload_poster(source_id: int, request: Request, db: Session = Depends(get_db)) -> SourceOut:
+    """Use an uploaded image (raw request body) as this series' poster."""
+    from starlette.concurrency import run_in_threadpool
+
+    limit = images.MAX_UPLOAD_BYTES
+    declared = request.headers.get("content-length") or ""
+    if declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=413, detail="Images must be 10 MB or smaller")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > limit:
+            raise HTTPException(status_code=413, detail="Images must be 10 MB or smaller")
+
+    def _save() -> SourceOut:
+        source = db.get(MonitoredSource, source_id)
+        if not source:
+            raise HTTPException(status_code=404, detail="Source not found")
+        return _apply_custom_poster(db, source, bytes(data))
+
+    return await run_in_threadpool(_save)
+
+
+@router.post("/sources/{source_id}/poster/choose", response_model=SourceOut)
+def choose_poster(source_id: int, body: PosterChoiceIn, db: Session = Depends(get_db)) -> SourceOut:
+    """Use the thumbnail of one of this series' videos as its poster."""
+    import tempfile
+
+    source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found")
+    known = (
+        db.query(Video.id)
+        .filter(Video.source_id == source.id, Video.video_id == body.video_id)
+        .first()
+    )
+    if not known:
+        raise HTTPException(status_code=404, detail="That video is not part of this series")
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "thumb.jpg"
+        for size in ("maxresdefault", "hqdefault"):
+            saved = ytdlp.download_image(f"https://i.ytimg.com/vi/{body.video_id}/{size}.jpg", dest)
+            if saved:
+                data = saved.read_bytes()
+                if size == "hqdefault":
+                    data = images.trim_letterbox(data)
+                return _apply_custom_poster(db, source, data)
+    raise HTTPException(status_code=502, detail="Could not download that thumbnail")
+
+
+@router.delete("/sources/{source_id}/poster", response_model=SourceOut)
+def reset_poster(source_id: int, db: Session = Depends(get_db)) -> SourceOut:
+    """Drop a chosen poster and fetch the YouTube artwork again."""
+    source = db.get(MonitoredSource, source_id)
+    if not source:
+        raise HTTPException(status_code=404, detail="Source not found")
+    try:
+        source = monitor.reset_custom_poster(db, source)
+    except ytdlp.YtDlpError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _source_out(db, source)
 
 
 @router.get("/sources/{source_id}/fanart")

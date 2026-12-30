@@ -85,6 +85,10 @@ def _ensure_sqlite_columns() -> None:
             "subtitles": "VARCHAR(8) NOT NULL DEFAULT ''",
             "delete_watched_days": "INTEGER NOT NULL DEFAULT 0",
             "keep_last": "INTEGER NOT NULL DEFAULT 0",
+            "skip_title_keywords": "TEXT NOT NULL DEFAULT ''",
+            "require_title_keywords": "TEXT NOT NULL DEFAULT ''",
+            "custom_poster": "BOOLEAN NOT NULL DEFAULT 0",
+            "poster_version": "INTEGER NOT NULL DEFAULT 0",
         },
         "videos": {
             "retry_count": "INTEGER NOT NULL DEFAULT 0",

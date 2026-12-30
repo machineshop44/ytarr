@@ -8,6 +8,7 @@ import {
   type Settings,
   type SystemStatus,
 } from "../api";
+import { FolderInput } from "../components/FolderPicker";
 
 export type SystemSection = "status" | "rootfolders" | "logs" | "tasks" | "backup" | "updates";
 
@@ -301,11 +302,12 @@ export function SystemPage({ section = "status" }: SystemPageProps) {
         <form className="panel" onSubmit={(e) => void saveRoots(e)}>
           <div className="field">
             <label htmlFor="library_root">Video library root</label>
-            <input
+            <FolderInput
               id="library_root"
+              title="Video library root"
               className="mono"
               value={settings.library_root}
-              onChange={(e) => setSettings((p) => ({ ...p, library_root: e.target.value }))}
+              onChange={(v) => setSettings((p) => ({ ...p, library_root: v }))}
               placeholder="D:\Plex\YouTube"
             />
             <p className="muted" style={{ margin: "0.35rem 0 0", fontSize: "0.82rem" }}>
@@ -316,11 +318,12 @@ export function SystemPage({ section = "status" }: SystemPageProps) {
           </div>
           <div className="field">
             <label htmlFor="music_library_root">Music library root</label>
-            <input
+            <FolderInput
               id="music_library_root"
+              title="Music library root"
               className="mono"
               value={settings.music_library_root}
-              onChange={(e) => setSettings((p) => ({ ...p, music_library_root: e.target.value }))}
+              onChange={(v) => setSettings((p) => ({ ...p, music_library_root: v }))}
               placeholder="E:\Media\YouTubeMusic"
             />
           </div>

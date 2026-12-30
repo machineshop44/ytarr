@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Source } from "../api";
+import { refreshActivity } from "../components/ActivityIndicator";
 import { PosterCard } from "../components/PosterCard";
+import { PosterMenu, type PosterMenuState } from "../components/PosterMenu";
+import { PosterPicker } from "../components/PosterPicker";
 
 type SortKey = "title" | "wanted" | "downloaded";
 type FilterKey = "all" | "monitored" | "unmonitored" | "wanted";
@@ -25,6 +28,15 @@ export function DashboardPage() {
   const [deleting, setDeleting] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [menu, setMenu] = useState<PosterMenuState | null>(null);
+  const [posterFor, setPosterFor] = useState<Source | null>(null);
+  const openMenu = useCallback((source: Source, x: number, y: number) => setMenu({ source, x, y }), []);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const closePoster = useCallback(() => setPosterFor(null), []);
+  const replaceSource = useCallback(
+    (next: Source) => setSources((prev) => prev.map((s) => (s.id === next.id ? next : s))),
+    [],
+  );
 
   const load = async () => {
     setSources(await api.sources());
@@ -171,6 +183,7 @@ export function DashboardPage() {
     setMessage(null);
     try {
       const result = await api.checkAllSources();
+      refreshActivity();
       await api.processQueue();
       await load();
       setMessage(
@@ -427,11 +440,22 @@ export function DashboardPage() {
                 selectMode={editMode}
                 selected={selectedIds.has(source.id)}
                 onToggleSelect={() => toggleSelect(source.id)}
+                onMenu={openMenu}
               />
             ))}
           </div>
         </section>
       )}
+
+      {menu && !editMode && (
+        <PosterMenu
+          menu={menu}
+          onClose={closeMenu}
+          onUpdated={replaceSource}
+          onChangePoster={setPosterFor}
+        />
+      )}
+      {posterFor && <PosterPicker source={posterFor} onChange={replaceSource} onClose={closePoster} />}
 
       {deleteOpen && (
         <div

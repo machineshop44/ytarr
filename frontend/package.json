@@ -1,7 +1,7 @@
 {
   "name": "ytarr-frontend",
   "private": true,
-  "version": "0.1.6.53",
+  "version": "0.1.6.54",
   "type": "module",
   "scripts": {
     "dev": "vite",

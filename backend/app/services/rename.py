@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session, joinedload, object_session
 
 from ..config import get_config
 from ..models import MonitoredSource, Video, VideoStatus
+from . import activity
 
 
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -622,6 +623,7 @@ def preview_renames(db: Session, source_id: int | None = None) -> list[RenamePla
     return plans
 
 
+@activity.tracked("Renaming files")
 def apply_renames(
     db: Session,
     *,

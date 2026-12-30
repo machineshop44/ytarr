@@ -24,6 +24,9 @@ import { ManualImportPage } from "./pages/ManualImportPage";
 import { TagsPage } from "./pages/TagsPage";
 import { api, clearApiKey, type Dashboard } from "./api";
 import { applyTheme, getStoredTheme, type ThemeId } from "./theme";
+import { ActivityIndicator } from "./components/ActivityIndicator";
+import { Toasts } from "./components/Toasts";
+import { APP_TITLE, APP_VERSION_LABEL } from "./version";
 import {
   BrandMark,
   IconActivity,
@@ -233,7 +236,7 @@ export default function App() {
           <BrandMark size={28} />
           <div className="brand-text">
             <div className="brand-name">ytarr</div>
-            <div className="brand-sub">v0.1.6.53</div>
+            <div className="brand-sub">{APP_VERSION_LABEL}</div>
           </div>
         </Link>
         <form className="topbar-search" onSubmit={onSearch}>
@@ -273,7 +276,9 @@ export default function App() {
             Log out
           </button>
         </div>
+        <ActivityIndicator ytdlpOk={dash?.ytdlp_ok ?? true} />
       </header>
+      <Toasts />
       {navOpen && (
         <button type="button" className="nav-backdrop" aria-label="Close menu" onClick={() => setNavOpen(false)} />
       )}
@@ -448,7 +453,7 @@ export default function App() {
               Log out
             </button>
           </div>
-          <div className="muted sidebar-user">ytarr v0.1.6.53</div>
+          <div className="muted sidebar-user">{APP_TITLE}</div>
         </div>
       </aside>
         <main className="main">

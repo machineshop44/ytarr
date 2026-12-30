@@ -46,11 +46,19 @@ Write-Host "Root:    $Root"
 Write-Host "Version: $Version"
 Write-Host "Drive:   $DriveExeDir $(if ($NoCopyToDrive) { '(skip copy)' } else { '(always update)' })"
 
+# Keep package.json in step with VERSION, the single source of truth.
+$Pkg = Join-Path $Root "frontend\package.json"
+$PkgText = [IO.File]::ReadAllText($Pkg)
+$PkgNew = ([regex]'"version":\s*"[^"]*"').Replace($PkgText, "`"version`": `"$Version`"", 1)
+if ($PkgNew -ne $PkgText) { [IO.File]::WriteAllText($Pkg, $PkgNew) }
+
 if (-not $SkipFrontend) {
   Write-Host "Building frontend..."
   Push-Location (Join-Path $Root "frontend")
   npm run build
+  $npmExit = $LASTEXITCODE
   Pop-Location
+  if ($npmExit -ne 0) { throw "Frontend build failed with exit code $npmExit" }
 }
 
 $Spec = Join-Path $Root "packaging\ytarr.spec"

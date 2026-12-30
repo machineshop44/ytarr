@@ -98,6 +98,16 @@ npm run build
 
 Then open [http://127.0.0.1:8199](http://127.0.0.1:8199) — the API serves `frontend/dist`.
 
+### 5. Tests and versioning
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\test.ps1
+```
+
+Add `-Audit` to also check dependencies for known vulnerabilities. The `VERSION` file is the only
+place to change the version; the frontend reads it at build time and `scripts\build-exe.ps1`
+copies it into `frontend/package.json`.
+
 ## How it works
 
 1. **Add a channel or playlist URL** on Sources.

@@ -9,7 +9,14 @@ from sqlalchemy.orm import Session
 from ..config import get_config
 from ..db import SessionLocal
 from ..models import DownloadJob, MonitoredSource, Video, VideoStatus
-from . import downloader, short_skip, ytdlp
+from . import activity, downloader, short_skip, title_rules, ytdlp
+
+
+def _task_label(verb: str):
+    def label(db, source, *args, **kwargs) -> str:  # noqa: ARG001
+        return f"{verb} {source.title}"
+
+    return label
 
 # new  = first sync marks existing as seen; later uploads download
 # all  = first sync queues entire catalog + keep monitoring new
@@ -203,13 +210,97 @@ def apply_renumber(db: Session, source: MonitoredSource) -> dict:
     return {"renumbered": changed, **result}
 
 
+def poster_target(db: Session, source: MonitoredSource) -> Path:
+    """Where this source's poster lives on disk."""
+    show_folder = _library_root_for(source) / show_disk_folder(db, source)
+    if is_nested_playlist(source):
+        season = int(getattr(source, "season_number", None) or 2)
+        return show_folder / f"season{season:02d}-poster.jpg"
+    return show_folder / "poster.jpg"
+
+
+_art_locks: dict[int, threading.RLock] = {}
+_art_guard = threading.Lock()
+
+
+def _art_lock(source_id: int) -> threading.RLock:
+    with _art_guard:
+        return _art_locks.setdefault(source_id, threading.RLock())
+
+
+def set_custom_poster(db: Session, source: MonitoredSource, data: bytes) -> MonitoredSource:
+    lock = _art_lock(source.id)
+    if not lock.acquire(timeout=2):
+        raise ValueError("Artwork for this series is updating. Try again in a moment.")
+    try:
+        db.refresh(source)
+        return _write_custom_poster(db, source, data)
+    finally:
+        lock.release()
+
+
+def _write_custom_poster(db: Session, source: MonitoredSource, data: bytes) -> MonitoredSource:
+    from . import images, path_policy
+
+    root = _library_root_for(source).resolve()
+    dest = poster_target(db, source)
+    if not path_policy.is_within(dest.resolve(), root):
+        raise ValueError("This series folder is outside the library")
+    media = source.media_type or "video"
+    images.save_custom_poster(data, dest, portrait=media != "audio")
+    source.poster_path = str(dest)
+    source.custom_poster = True
+    source.poster_version = int(source.poster_version or 0) + 1
+    db.add(source)
+    db.commit()
+    db.refresh(source)
+    try:
+        from . import plex
+
+        plex.refresh_show_metadata(dest.parent, media_type=media)
+    except Exception:
+        pass
+    return source
+
+
+@activity.tracked(_task_label("Updating artwork for"))
+def reset_custom_poster(db: Session, source: MonitoredSource) -> MonitoredSource:
+    with _art_lock(source.id):
+        db.refresh(source)
+        source.custom_poster = False
+        try:
+            return _ensure_artwork(db, source, force=True)
+        except Exception:
+            db.rollback()
+            raise
+
+
+@activity.tracked(_task_label("Updating artwork for"))
 def ensure_artwork(
     db: Session,
     source: MonitoredSource,
     *,
     force: bool = True,
 ) -> MonitoredSource:
+    with _art_lock(source.id):
+        # Another request may have picked a poster while this one waited.
+        db.refresh(source, ["custom_poster", "poster_version", "poster_path"])
+        return _ensure_artwork(db, source, force=force)
+
+
+def _ensure_artwork(db: Session, source: MonitoredSource, *, force: bool) -> MonitoredSource:
     from . import images
+
+    if getattr(source, "custom_poster", False):
+        target = poster_target(db, source)
+        if ytdlp.image_file_ok(target):
+            if source.poster_path != str(target):
+                source.poster_path = str(target)
+                db.add(source)
+                db.commit()
+                db.refresh(source)
+            return source
+        source.custom_poster = False
 
     show_folder = _library_root_for(source) / show_disk_folder(db, source)
     folder = show_folder
@@ -312,6 +403,7 @@ def ensure_artwork(
     elif fanart:
         source.fanart_path = str(fanart)
 
+    source.poster_version = int(getattr(source, "poster_version", 0) or 0) + 1
     db.add(source)
     db.commit()
     db.refresh(source)
@@ -681,6 +773,15 @@ def add_source(
 _CATALOG_BATCH = 200
 
 
+def _log_title_skip(video_id: str, source_title: str, reason: str) -> None:
+    try:
+        from . import applog
+
+        applog.log_info(f"{reason}: {video_id} on {source_title}", source="monitor")
+    except Exception:
+        pass
+
+
 def _ingest_new_entries(
     db: Session,
     source: MonitoredSource,
@@ -705,6 +806,11 @@ def _ingest_new_entries(
         )
         .all()
     }
+    skip_words: list[str] = []
+    require_words: list[str] = []
+    # Hand-picked episodes and one-shot videos are never filtered by title.
+    if wanted_ids is None and effective_mode != "video" and (source.source_type or "") != "video":
+        skip_words, require_words = title_rules.rules_for(db, source, get_config())
     for entry in entries:
         if entry.video_id in existing_on_source:
             continue
@@ -735,7 +841,15 @@ def _ingest_new_entries(
                 entry.duration, media_type=getattr(source, "media_type", "video") or "video"
             )
         )
-        if skip_short:
+        title_skip = None
+        if (
+            (skip_words or require_words)
+            and not skip_short
+            and twin_copy_path is None
+            and status == VideoStatus.WANTED.value
+        ):
+            title_skip = title_rules.reject_reason(entry.title or "", skip_words, require_words)
+        if skip_short or title_skip:
             status = VideoStatus.IGNORED.value
         video = Video(
             source_id=source.id,
@@ -763,6 +877,9 @@ def _ingest_new_entries(
                 )
             except Exception:
                 pass
+        if title_skip:
+            video.error = title_skip
+            _log_title_skip(entry.video_id, source.title, title_skip)
         db.add(video)
         db.flush()
         if twin_copy_path is not None:
@@ -796,6 +913,7 @@ def _ingest_new_entries(
     return created_wanted, created_seen, created_ignored, adopted
 
 
+@activity.tracked(_task_label("Checking"))
 def check_source(
     db: Session,
     source: MonitoredSource,
@@ -910,6 +1028,7 @@ def check_source(
     }
 
 
+@activity.tracked(_task_label("Searching"))
 def search_monitored_source(db: Session, source: MonitoredSource) -> dict:
     """Sonarr-style Search Monitored: only already-monitored missing episodes.
 
@@ -948,6 +1067,7 @@ def search_monitored_source(db: Session, source: MonitoredSource) -> dict:
     }
 
 
+@activity.tracked(_task_label("Queuing all of"))
 def backfill_source(
     db: Session,
     source: MonitoredSource,
@@ -972,9 +1092,22 @@ def backfill_source(
         )
         .all()
     )
+    skip_words, require_words = title_rules.rules_for(db, source, get_config())
+    queued = 0
     for video in updated:
-        video.status = VideoStatus.WANTED.value
-        video.error = None
+        reason = (
+            title_rules.reject_reason(video.title or "", skip_words, require_words)
+            if (skip_words or require_words) and not include_ignored
+            else None
+        )
+        if reason:
+            video.status = VideoStatus.IGNORED.value
+            video.error = reason
+            _log_title_skip(video.video_id, source.title, reason)
+        else:
+            video.status = VideoStatus.WANTED.value
+            video.error = None
+            queued += 1
         db.add(video)
     source.monitor_mode = "all"
     source.enabled = True
@@ -983,7 +1116,7 @@ def backfill_source(
     downloader.enqueue_wanted(db)
     return {
         **result,
-        "queued_from_library": len(updated),
+        "queued_from_library": queued,
     }
 
 
@@ -1342,9 +1475,13 @@ def check_all_enabled(db: Session) -> list[dict]:
         .filter(MonitoredSource.monitor_mode.notin_(["video", "none"]))
         .all()
     )
-    for source in sources:
-        try:
-            results.append({"ok": True, **check_source(db, source)})
-        except Exception as exc:  # noqa: BLE001
-            results.append({"ok": False, "source_id": source.id, "error": str(exc)})
+    if not sources:
+        return results
+    with activity.track("Checking for new uploads") as task:
+        for index, source in enumerate(sources):
+            task.update(source.title, index, len(sources))
+            try:
+                results.append({"ok": True, **check_source(db, source)})
+            except Exception as exc:  # noqa: BLE001
+                results.append({"ok": False, "source_id": source.id, "error": str(exc)})
     return results
