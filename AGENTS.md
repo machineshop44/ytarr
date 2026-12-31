@@ -219,3 +219,8 @@ Checks: backend tests 82 passed, 1 skipped; frontend build OK.
 
 - Removed from GitHub on 2026-12-31: `fix/2026-12-31-followup`, `fix/2026-12-31-safe-pass` and `main`.
 - `master` is the default branch and is now the single source of truth.
+
+## Still open — addendum (juno, 2026-12-31)
+
+- STILL NEEDS WORK — `api_auth_required: false` means a fully open API (no key required at all); this setting was not listed in Still open above. Leave it off only on a trusted LAN; prefer Forms login + API key.
+- STILL NEEDS WORK — JSON content-type check on write routes was not listed above; verify mutating routes reject non-JSON/simple requests (CSRF-adjacent) and add tests.
