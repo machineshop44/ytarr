@@ -181,7 +181,7 @@ Portable exe builds are not needed for this project. Do not spend time building,
 
 ## 2026-12-31 safe-fix pass
 
-Branch `fix/2026-12-31-safe-pass` (from `master`, plus the docs note that was only on `main`).
+Branch `fix/2026-12-31-safe-pass` (from `master`, plus the docs note that was only on `main`; that note was also copied to `master` separately in 76460b5).
 
 1. API key on unauthenticated pages — DONE: with Forms login off, the page only includes the API key when the browser is on the ytarr PC itself (loopback connection with no proxy/forwarding headers). Other devices on the LAN or outside get no key. With Forms login on, the key is still only included for a logged-in session. Tests added.
 2. Backup restore limits — DONE: restore now rejects unexpected entries, folders, `..`, absolute paths and drive letters (zip-slip), more than 50 entries, oversized files (config 5 MB, database 2 GB), encrypted entries, a config that is not a YAML mapping, and a database that is not a valid SQLite file. Everything is checked and staged before any live file is replaced. A rejected backup returns HTTP 400. Tests added.
