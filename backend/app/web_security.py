@@ -97,3 +97,95 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+# ---------------------------------------------------------------------------
+# Host-header guard (DNS-rebinding protection)
+# ---------------------------------------------------------------------------
+
+import ipaddress
+import socket
+
+
+def _host_only(value: str) -> str:
+    """Host header without port, lower-case, no trailing dot."""
+    raw = (value or "").strip().lower()
+    if not raw:
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end] if end > 0 else ""
+    if raw.count(":") == 1:
+        raw = raw.split(":", 1)[0]
+    return raw.rstrip(".")
+
+
+def _local_host_names() -> set[str]:
+    names = {"localhost"}
+    try:
+        hn = socket.gethostname().strip().lower().rstrip(".")
+        if hn:
+            names.add(hn)
+            names.add(hn.split(".", 1)[0])
+    except OSError:
+        pass
+    return names
+
+
+def host_header_allowed(host_header: str, extra_hosts: list[str] | None = None) -> bool:
+    """Allow IP literals, localhost, this PC's own name, and configured hosts.
+
+    A DNS-rebinding attack reaches the app through an attacker-controlled DNS name,
+    so other DNS names are refused. Direct access by IP (LAN or remote) still works.
+    """
+    host = _host_only(host_header)
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    if host in _local_host_names():
+        return True
+    for extra in extra_hosts or []:
+        candidate = _host_only(str(extra))
+        if "://" in str(extra):
+            candidate = (urlsplit(str(extra).strip()).hostname or "").lower()
+        if candidate and candidate == host:
+            return True
+    return False
+
+
+class HostGuardMiddleware:
+    """Pure ASGI: reject requests whose Host header is an unexpected DNS name."""
+
+    def __init__(self, app, extra_hosts=None) -> None:
+        self.app = app
+        self.extra_hosts = extra_hosts or (lambda: [])
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        host = ""
+        for key, value in scope.get("headers") or []:
+            if key == b"host":
+                host = value.decode("latin-1")
+                break
+        try:
+            extra = list(self.extra_hosts() or [])
+        except Exception:  # noqa: BLE001
+            extra = []
+        if not host_header_allowed(host, extra):
+            body = b'{"detail":"Invalid Host header"}'
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 400,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)

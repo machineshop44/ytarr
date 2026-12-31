@@ -138,13 +138,19 @@ library/
 | Page | Purpose |
 |------|---------|
 | Dashboard | Counts, yt-dlp health |
-| Sources | Add/monitor channels, refresh artwork |
-| Library | Browse by status, retry/ignore |
-| Queue | Download progress |
-| Settings | Library path, format, poll interval |
+| Discover | Search YouTube for channels, playlists and videos |
+| Add New | Add a channel, playlist or video; choose future uploads only or include existing videos |
+| Library | Browse channels/playlists and videos by status, retry/ignore |
+| Calendar | Upcoming and recent releases |
+| Activity | Download progress and history |
+| Manual Import | Import files already on disk |
+| Tags | Organize sources with tags |
+| Statistics | Library statistics |
+| System | Status, logs, backups, tool updates, security warnings |
+| Settings | Library path, format, poll interval, login, API key, connections |
 
 ## Notes
 
-- v1 monitors **new uploads only** (no “download last N” backfill UI). Use Library → Seen → Download for one-offs.
+- When adding a source you can monitor **future uploads only**, or include existing videos (backfill). Library → Seen → Download still works for one-offs.
 - Default format is `bv*+ba/b` (merged to `.mkv` when **ffmpeg** is installed). If ffmpeg is missing, ytarr automatically uses single-file `b` so downloads still work.
 - Identity is YouTube `video_id`, not title.

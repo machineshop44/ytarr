@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 import threading
+import zipfile
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
@@ -1771,6 +1772,8 @@ def restore_system_backup(name: str) -> dict:
         return backup.restore_backup(name)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, zipfile.BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail=f"Backup rejected: {exc}") from exc
 
 
 @router.get("/system/updates")

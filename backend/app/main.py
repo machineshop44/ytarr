@@ -23,6 +23,7 @@ from .web_security import (
     CORS_METHODS,
     SecurityHeadersMiddleware,
     content_security_policy,
+    HostGuardMiddleware,
     cors_origin_regex,
 )
 
@@ -149,6 +150,8 @@ app.add_middleware(
 )
 # Auth after CORS so preflight succeeds; middleware stack is LIFO
 app.add_middleware(ApiKeyMiddleware)
+# Host-header guard outside auth: refuse unexpected DNS names (DNS rebinding).
+app.add_middleware(HostGuardMiddleware, extra_hosts=_cors_extra_origins)
 # Outermost: security headers on every response (including 401s and preflights)
 app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(api_router)
@@ -200,18 +203,44 @@ PROJECT_ROOT = project_root()
 FRONTEND_DIST = resource_path("frontend", "dist")
 
 
+def _request_is_local_browser(request: Request | None) -> bool:
+    """True when the TCP peer is loopback and no proxy/forwarding header is present."""
+    if request is None or request.client is None:
+        return False
+    for header in ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"):
+        if request.headers.get(header):
+            return False
+    host = (request.client.host or "").strip()
+    if host.startswith("::ffff:"):
+        host = host[7:]
+    try:
+        import ipaddress
+
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host.lower() == "localhost"
+
+
 def _inject_bootstrap(html: str, request: Request | None = None, nonce: str = "") -> str:
-    """Embed bootstrap for the SPA. API key only when Forms session (or no Forms)."""
+    """Embed bootstrap for the SPA.
+
+    The API key is only embedded for a logged-in Forms session, or for a browser on
+    this PC (loopback) when Forms login is off. With login off, anyone else who can
+    open the page (LAN/remote) gets no key and must supply it themselves.
+    """
     from . import auth as auth_mod
 
     cfg = ensure_auth_credentials(get_config())
     authenticated = False
+    embed_key = False
     if auth_mod.forms_enabled(cfg):
         authenticated = bool(request and auth_mod.session_username(request))
+        embed_key = authenticated
     else:
         authenticated = True
+        embed_key = _request_is_local_browser(request)
     bootstrap = {
-        "apiKey": cfg.api_key if authenticated else "",
+        "apiKey": cfg.api_key if embed_key else "",
         "apiAuthRequired": bool(cfg.api_auth_required),
         "authenticationMethod": cfg.authentication_method or "forms",
         "formsRequired": auth_mod.forms_enabled(cfg),

@@ -22,7 +22,7 @@ class FaviconTests(unittest.TestCase):
         theme_src = (FRONTEND / "src" / "theme.ts").read_text(encoding="utf-8")
         themes = re.findall(r'\{ id: "([a-z-]+)"', theme_src)
         self.assertIn("dark-teal", themes)
-        client = TestClient(appmain.app)
+        client = TestClient(appmain.app, base_url="http://localhost")
         with patch.object(appmain, "FRONTEND_DIST", FRONTEND / "public"):
             for theme in themes:
                 resp = client.get(f"/favicon-{theme}.png")
