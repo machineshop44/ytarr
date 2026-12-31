@@ -214,3 +214,8 @@ Checks: backend tests 82 passed, 1 skipped; frontend build OK.
 ## Repo layout
 
 `master` is the default branch and the single source of truth. Do fixes on a short-lived branch, open a pull request into `master`, and delete the branch once merged.
+
+## 2026-12-31 branch cleanup addendum
+
+- Removed from GitHub on 2026-12-31: `fix/2026-12-31-followup`, `fix/2026-12-31-safe-pass` and `main`.
+- `master` is the default branch and is now the single source of truth.
