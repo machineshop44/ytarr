@@ -178,3 +178,21 @@ Grade: **B**. Mature Sonarr-style layout, multiple themes (`frontend/src/index.c
 ## Note from Andrew (2026-12-30)
 
 Portable exe builds are not needed for this project. Do not spend time building, maintaining, or fixing portable exe packaging; if a portable build exists, it can be removed/ignored. (For Market-Advisor-v1 this also means the portable zip that exported plaintext tokens should simply go away rather than be hardened.)
+
+## 2026-12-31 safe-fix pass
+
+Branch `fix/2026-12-31-safe-pass` (from `master`, plus the docs note that was only on `main`).
+
+1. API key on unauthenticated pages — DONE: with Forms login off, the page only includes the API key when the browser is on the ytarr PC itself (loopback connection with no proxy/forwarding headers). Other devices on the LAN or outside get no key. With Forms login on, the key is still only included for a logged-in session. Tests added.
+2. Backup restore limits — DONE: restore now rejects unexpected entries, folders, `..`, absolute paths and drive letters (zip-slip), more than 50 entries, oversized files (config 5 MB, database 2 GB), encrypted entries, a config that is not a YAML mapping, and a database that is not a valid SQLite file. Everything is checked and staged before any live file is replaced. A rejected backup returns HTTP 400. Tests added.
+3. yt-dlp argument injection — DONE: `--` is placed before the URL in every yt-dlp call, and the URL must be http(s) on a YouTube host (or a `ytsearch` query) and must not start with `-`. Tests added.
+4. Host-header guard — DONE: requests whose Host is a DNS name other than localhost, this PC's own name, or a host from `cors_allowed_origins` are refused with HTTP 400. Any IP address is allowed, so LAN and remote access by IP keeps working. If you reach ytarr by a DNS name (for example a Tailscale `*.ts.net` name or a DDNS name), add `https://that-name` to `cors_allowed_origins` in Settings and restart.
+5. README — DONE: page table updated to the current pages, and the note saying there is no backfill option corrected.
+
+Also: the note from Andrew on branch `main` (portable exe builds not needed) was folded into this branch.
+
+Checks: backend tests 82 passed, 1 skipped; frontend build OK.
+
+## Repo layout
+
+`master` is the default branch and the single source of truth. Do fixes on a short-lived branch, open a pull request into `master`, and delete the branch once merged.
