@@ -174,3 +174,7 @@ Grade: **B**. Mature Sonarr-style layout, multiple themes (`frontend/src/index.c
 
 ### Keep or abandon?
 **Verdict: keep.** Tube Archivist (full YouTube media server + search, multi-container), Pinchflat (simple channel watcher; maintenance-only since late 2025 per current comparisons), ytdl-sub (YAML/cron), TubeSync and Youtarr (deep Plex playlist sync) are all real alternatives, and Youtarr is the closest feature rival. None matches ytarr's specific combination: native Windows tray/installer (no Docker), Sonarr-style seasons/episode numbering with `[youtubeId]` filenames, music mode, Plex metadata push + watched sync, Arrs Hub API-key integration, and pairing with Media Home. Migration would mean re-mapping every source, season rule and watched state for no clear gain. Keep it, fix the Critical above first, and borrow ideas (Youtarr playlist sync, Pinchflat filters) instead of switching.
+
+## Note from Andrew (2026-12-30)
+
+Portable exe builds are not needed for this project. Do not spend time building, maintaining, or fixing portable exe packaging; if a portable build exists, it can be removed/ignored. (For Market-Advisor-v1 this also means the portable zip that exported plaintext tokens should simply go away rather than be hardened.)
