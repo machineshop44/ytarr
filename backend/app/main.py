@@ -207,8 +207,19 @@ def _request_is_local_browser(request: Request | None) -> bool:
     """True when the TCP peer is loopback and no proxy/forwarding header is present."""
     if request is None or request.client is None:
         return False
-    for header in ("x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host"):
-        if request.headers.get(header):
+    # Any forwarding header marks the request as proxied, even when its value is empty
+    # or claims a loopback client.
+    for raw_name in request.headers.keys():
+        name = str(raw_name).lower().replace("_", "-")
+        if name.startswith("x-forwarded-") or name in (
+            "forwarded",
+            "x-real-ip",
+            "via",
+            "x-client-ip",
+            "true-client-ip",
+            "cf-connecting-ip",
+            "tailscale-user-login",
+        ):
             return False
     host = (request.client.host or "").strip()
     if host.startswith("::ffff:"):

@@ -85,6 +85,34 @@ class BootstrapKeyTests(unittest.TestCase):
             data = _bootstrap(appmain._inject_bootstrap("<html><head></head></html>", _FakeRequest("127.0.0.1", {"X-Forwarded-For": "203.0.113.9"})))
         self.assertEqual(data["apiKey"], "")
 
+    def test_forms_off_every_proxy_header_withholds_key(self) -> None:
+        cfg = self._cfg("none")
+        cases = [
+            ("X-Forwarded-For", "203.0.113.9"),
+            ("X-Forwarded-For", "127.0.0.1"),
+            ("X-Forwarded-For", ""),
+            ("Forwarded", "for=203.0.113.9;proto=https"),
+            ("X-Real-IP", "203.0.113.9"),
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-Host", "localhost"),
+            ("Via", "1.1 proxy"),
+        ]
+        with patch.object(appmain, "ensure_auth_credentials", lambda c: cfg), patch.object(appmain, "get_config", lambda: cfg):
+            for peer in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                for name, value in cases:
+                    with self.subTest(peer=peer, header=name, value=value):
+                        req = _FakeRequest(peer, {name: value})
+                        self.assertFalse(appmain._request_is_local_browser(req))
+                        data = _bootstrap(appmain._inject_bootstrap("<html><head></head></html>", req))
+                        self.assertEqual(data["apiKey"], "")
+                direct = _bootstrap(appmain._inject_bootstrap("<html><head></head></html>", _FakeRequest(peer)))
+                self.assertEqual(direct["apiKey"], "unit-test-api-key")
+
+    def test_default_bind_stays_reachable_from_other_devices(self) -> None:
+        from app.config import AppConfig
+
+        self.assertEqual(AppConfig.model_fields["host"].default, "0.0.0.0")
+
     def test_forms_on_without_session_gets_no_key(self) -> None:
         cfg = self._cfg("forms")
         with patch.object(appmain, "ensure_auth_credentials", lambda c: cfg), patch.object(appmain, "get_config", lambda: cfg):
