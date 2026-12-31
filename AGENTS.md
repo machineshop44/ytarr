@@ -183,7 +183,7 @@ Portable exe builds are not needed for this project. Do not spend time building,
 
 Branch `fix/2026-12-31-safe-pass` (from `master`, plus the docs note that was only on `main`; that note was also copied to `master` separately in 76460b5).
 
-1. API key on unauthenticated pages — DONE: with Forms login off, the page only includes the API key when the browser is on the ytarr PC itself (loopback connection with no proxy/forwarding headers). Other devices on the LAN or outside get no key. With Forms login on, the key is still only included for a logged-in session. Tests added.
+1. API key on unauthenticated pages — PARTLY FIXED (narrowed; see Follow-up and Still open below): with Forms login off, the page only includes the API key when the browser is on the ytarr PC itself (loopback connection with no proxy/forwarding headers). Other devices on the LAN or outside get no key. With Forms login on, the key is still only included for a logged-in session. Tests added.
 2. Backup restore limits — DONE: restore now rejects unexpected entries, folders, `..`, absolute paths and drive letters (zip-slip), more than 50 entries, oversized files (config 5 MB, database 2 GB), encrypted entries, a config that is not a YAML mapping, and a database that is not a valid SQLite file. Everything is checked and staged before any live file is replaced. A rejected backup returns HTTP 400. Tests added.
 3. yt-dlp argument injection — DONE: `--` is placed before the URL in every yt-dlp call, and the URL must be http(s) on a YouTube host (or a `ytsearch` query) and must not start with `-`. Tests added.
 4. Host-header guard — DONE: requests whose Host is a DNS name other than localhost, this PC's own name, or a host from `cors_allowed_origins` are refused with HTTP 400. Any IP address is allowed, so LAN and remote access by IP keeps working. If you reach ytarr by a DNS name (for example a Tailscale `*.ts.net` name or a DDNS name), add `https://that-name` to `cors_allowed_origins` in Settings and restart.
@@ -192,6 +192,24 @@ Branch `fix/2026-12-31-safe-pass` (from `master`, plus the docs note that was on
 Also: the note from Andrew on branch `main` (portable exe builds not needed) was folded into this branch.
 
 Checks: backend tests 82 passed, 1 skipped; frontend build OK.
+
+### Follow-up (2026-12-31, branch `fix/2026-12-31-followup`)
+
+- Proxied requests — DONE: with login off, a request that carries any `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `Via`, or similar proxy header never gets the API key embedded, even if it arrives from loopback or the header is empty. The first pass already checked the main headers; this tightens it to any presence of such a header and adds tests for each header over IPv4 and IPv6 loopback.
+- Bind and rotation docs — DONE: default bind stays `0.0.0.0:8199` because Andrew reaches ytarr from other devices. README and this file explain how to switch to `127.0.0.1` and add a "Rotate API key" note. ytarr already has a key control: Settings → Security — Authentication → API key → **Regenerate**, so no new control was added.
+
+**Limit ytarr to this PC (optional):** set Settings → Bind address to `127.0.0.1` and save, or quit ytarr and set `host: 127.0.0.1` in `config.yaml`, then fully quit and restart. Leave the default `0.0.0.0` unchanged unless Andrew asks.
+
+**Rotate API key:** if the instance was ever reachable with login off before this fix, regenerate the key in Settings → Security — Authentication → API key → **Regenerate**, then update everything that uses it (Arrs Hub, Arrs Hub Mobile, Media Home, and any scripts). Do not rotate Andrew's key automatically; this is his decision.
+
+### Still open
+
+1. **Default bind:** ytarr still listens on `0.0.0.0:8199` over plain HTTP by default, intentionally. Anyone who needs local-only access must change it manually.
+2. **Reverse proxy on the same PC:** a proxy or tunnel that forwards to localhost **without** adding forwarding headers (some nginx, Caddy or TCP-tunnel setups) still looks like a local browser, and with login off it would receive the API key. Use Forms login whenever a proxy or tunnel is in front of ytarr.
+3. **Key rotation:** these changes do not invalidate an API key that was already exposed. Andrew still needs to decide whether to regenerate it and update connected apps.
+4. **Not installed yet:** no version bump or release was made for these fixes; they reach the live PC only with the next build and install.
+5. **Other Dec 30 audit findings remain open:** secrets in plaintext `config.yaml` and backups (Important 1); the API key returned by login; unsigned installer and stale dependency pins (Important 5); API key in poster/fanart URLs; full paths in Settings GET; webhook/Plex URL validation; the certificate-check toggle; large modules. Backup restore still applies while the app is running and requires a restart afterwards.
+6. **Host guard:** Host names other than IP addresses, localhost and this PC's name must be listed in `cors_allowed_origins`.
 
 ## Repo layout
 
