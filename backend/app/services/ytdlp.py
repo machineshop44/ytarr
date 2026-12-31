@@ -487,6 +487,47 @@ def _common_prefix_args(*, include_cookies: bool = True) -> list[str]:
     return prefix
 
 
+_YTDLP_URL_HOSTS = (
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+)
+
+
+def _checked_ytdlp_url(url: str) -> str:
+    """Validate a URL (or ytsearch query) passed to yt-dlp as a positional argument."""
+    value = str(url or "").strip()
+    if not value or value.startswith("-") or any(c in value for c in "\r\n\x00"):
+        raise YtDlpError("Refusing to pass an invalid URL to yt-dlp.")
+    if re.match(r"^ytsearch\d*:", value):
+        return value
+    try:
+        parsed = urlparse(value)
+    except ValueError as exc:
+        raise YtDlpError("Refusing to pass an invalid URL to yt-dlp.") from exc
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise YtDlpError("Refusing to pass a non-http(s) URL to yt-dlp.")
+    if not any(host == h or host.endswith("." + h) for h in _YTDLP_URL_HOSTS):
+        raise YtDlpError("Refusing to pass a non-YouTube URL to yt-dlp.")
+    return value
+
+
+def _guard_ytdlp_args(args: list[str]) -> list[str]:
+    """Put "--" before the trailing URL so it can never be parsed as an option."""
+    args = list(args or [])
+    if not args or "--" in args:
+        return args
+    last = str(args[-1])
+    if last == "--version":
+        return args
+    if last.startswith("-"):
+        raise YtDlpError("Refusing to pass an argument that looks like an option to yt-dlp.")
+    if ":" not in last:
+        return args  # not a URL (e.g. a flag value); leave unchanged
+    return [*args[:-1], "--", _checked_ytdlp_url(last)]
+
+
 def _run(
     args: list[str],
     *,
@@ -497,7 +538,7 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
     """Run yt-dlp. On browser-cookie failures, optionally retry once without cookies
     so public channel/playlist catalog still loads while Chrome is open."""
-    cmd = [*_ytdlp_cmd(), *_common_prefix_args(include_cookies=include_cookies), *args]
+    cmd = [*_ytdlp_cmd(), *_common_prefix_args(include_cookies=include_cookies), *_guard_ytdlp_args(args)]
     try:
         result = subprocess.run(
             cmd,
@@ -1987,7 +2028,8 @@ def download_video(
             args.extend(["--sponsorblock-remove", sb_cats])
         elif sb_mark and have_ffmpeg:
             args.extend(["--sponsorblock-mark", sb_mark])
-        args.append(video_url)
+        # "--" stops yt-dlp treating a URL that starts with "-" as an option.
+        args.extend(["--", _checked_ytdlp_url(video_url)])
         return args
 
     def _run_once(args: list[str]) -> Path | None:
