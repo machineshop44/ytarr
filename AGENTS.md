@@ -224,3 +224,36 @@ Checks: backend tests 82 passed, 1 skipped; frontend build OK.
 
 - STILL NEEDS WORK — `api_auth_required: false` means a fully open API (no key required at all); this setting was not listed in Still open above. Leave it off only on a trusted LAN; prefer Forms login + API key.
 - STILL NEEDS WORK — JSON content-type check on write routes was not listed above; verify mutating routes reject non-JSON/simple requests (CSRF-adjacent) and add tests.
+
+## 2027-01-01 Audit status (complete)
+
+Checked against the current code on the default branch (static reading; no new build or on-device test). This section supersedes earlier status lists where they differ; earlier sections are kept as history. An item that is only partly fixed is marked **STILL OPEN**.
+
+### Audit findings (2026-12-30)
+- **Critical 1 — API key embedded for unauthenticated visitors — STILL OPEN (partly fixed in PR #2 and PR #3):** with Forms login off, only a direct loopback browser without proxy headers gets the key, and other devices get no key; a same-PC proxy or tunnel that adds no forwarding headers still looks local. Rotate any key that was exposed before this fix.
+- **Important 1 — Secrets in plaintext config, browser and backups — STILL OPEN:** `config.yaml` is saved without restricting permissions, the settings API returns secrets, login returns the API key for browser `localStorage`, and backups contain the whole config unencrypted.
+- **Important 2 — Backup restore unbounded and unvalidated — STILL OPEN (partly fixed in PR #2):** restores now enforce an entry allowlist, size limits and a SQLite integrity check; the config is only checked to be a YAML mapping, with no full schema or version check, and the restore still replaces files while the app is running.
+- **Important 3 — yt-dlp argument injection — FIXED (PR #2):** yt-dlp calls place `--` before the URL, and URLs must be HTTP(S) YouTube links or `ytsearch` queries that do not start with `-`.
+- **Important 4 — No Host-header guard — FIXED (PR #2):** unexpected DNS names in the Host header are refused; IP addresses, localhost, this PC's name and hosts from `cors_allowed_origins` are allowed. Optional extra hardening: require JSON content types on writes.
+- **Important 5 — Unsigned installer and stale/unbounded dependency pins — STILL OPEN:** the installer is still unsigned, the same old Python pins remain, `yt-dlp` and PyInstaller have no upper bound, and there is no Python lockfile; pip-audit does run in `scripts/test.ps1`.
+- **Minor 1 — Plain HTTP on all interfaces by default — STILL OPEN:** the default remains plain HTTP on every interface so other devices can connect; the login page shows no cleartext warning. Prefer Forms login with a VPN or HTTPS proxy, or bind to `127.0.0.1` for local-only use.
+- **Minor 2 — API key in poster URLs — STILL OPEN:** poster and fanart requests can still carry `?apikey=`; replace with short-lived signed image URLs.
+- **Minor 3 — Settings GET exposes full filesystem paths — STILL OPEN:** the same authenticated settings response still returns full paths and the config location to every client; split owner-UI settings from API-key settings.
+- **Minor 4 — Webhook/Plex URL validation — STILL OPEN:** webhook and Plex requests still use the configured URLs without blocking metadata addresses or disabling redirects that could carry the Plex token.
+- **Minor 5 — `nocheck_certificates` toggle — STILL OPEN:** it is off by default, but once enabled it does not expire and the System page does not show a persistent warning.
+- **Minor 6 — Giant modules — STILL OPEN:** `backend/app/api/__init__.py`, the large frontend pages, and `monitor.py`/`ytdlp.py` remain large; split by resource.
+
+### UI review (2026-12-30)
+- **UI 1 — Settings navigation — STILL OPEN:** add Settings search and section anchors, and mark changed and restart-required fields inline.
+- **UI 2 — Modal keyboard support — STILL OPEN:** FolderPicker and PosterPicker already close on Escape, but ChannelAddModal does not, and the modals still lack consistent focus trapping and focus return.
+- **UI 3 — Long lists — STILL OPEN:** add virtualization or "show more" for long channel and video lists.
+- **UI 4 — Contrast — STILL OPEN:** `--text-muted: #8b9faf` and the red theme's `--success-text: #2ba640` are unchanged; check contrast in each theme.
+- **UI 5 — Destructive action confirmations — STILL OPEN:** destructive actions still use generic confirmation dialogs; show in-app exactly which files will be removed.
+
+### Optional API authentication setting
+- `api_auth_required` defaults to **true** in both `backend/app/config.py` and `config.example.yaml`, and the default login method is Forms, so the default install does require authentication. The installed copy's local settings were not checked.
+- STILL OPEN (configuration caution) — An owner can still turn off both Forms login and `api_auth_required`, which leaves the API reachable without any credentials. Keep Forms login and API authentication on, or bind ytarr to `127.0.0.1` if authentication is turned off.
+
+### Other follow-ups
+- STILL OPEN — Key rotation is still Andrew's decision if the API key was ever exposed while login was off (Settings → Security → Authentication → API key → Regenerate).
+- STILL OPEN — Build and install a new version before these fixes take effect on the PC.
